@@ -1,9 +1,9 @@
-import base64
 import io
 import json
 import math
 import re
 import unicodedata
+from collections import Counter
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -14,23 +14,46 @@ import streamlit.components.v1 as components
 # ============================================================
 # 1. CONFIGURACIÓN INICIAL Y MEMORIA
 # ============================================================
-st.set_page_config(page_title="WMS Analytics Hub", layout="wide", page_icon="🏢")
+st.set_page_config(page_title="WMS & TMS Analytics Hub", layout="wide", page_icon="🏢")
 
 MAX_PESO_PALLET = 1200
 PESO_MADERA_PALLET = 25
 
-if "menu_seleccion" not in st.session_state: st.session_state.menu_seleccion = "🏠 Portada Principal"
-if "tipo_stock" not in st.session_state: st.session_state.tipo_stock = "Stock Promedio"
-if "bodegas_sel" not in st.session_state: st.session_state.bodegas_sel = []
-if "skus_activos" not in st.session_state: st.session_state.skus_activos = []
-if "skus_invalidos" not in st.session_state: st.session_state.skus_invalidos = []
-if "df_original" not in st.session_state: st.session_state.df_original = None
-if "df_resultados" not in st.session_state: st.session_state.df_resultados = None
-if "mapa_columnas" not in st.session_state: st.session_state.mapa_columnas = None
-if "historial_inbound" not in st.session_state: 
-    st.session_state.historial_inbound = pd.DataFrame(columns=["Fecha", "Proveedor", "SKU", "Unidades", "Pallets_Generados", "Ubicacion_Sugerida", "Estado"])
-if "ordenes_picking" not in st.session_state: 
-    st.session_state.ordenes_picking = []
+FLOTA_ESTANDAR = {
+    "Contenedor 40' High Cube (40H)": {"corto": "40H", "largo": 12.03, "ancho": 2.35, "alto": 2.69, "peso_max": 26500.0, "tipo": "Contenedor"},
+    "Contenedor 40' Dry Standard (40ST)": {"corto": "40ST", "largo": 12.03, "ancho": 2.35, "alto": 2.39, "peso_max": 26700.0, "tipo": "Contenedor"},
+    "Contenedor 20' High Cube (20H)": {"corto": "20H", "largo": 5.90, "ancho": 2.35, "alto": 2.69, "peso_max": 21600.0, "tipo": "Contenedor"},
+    "Contenedor 20' Dry Standard (20ST)": {"corto": "20ST", "largo": 5.90, "ancho": 2.35, "alto": 2.39, "peso_max": 21700.0, "tipo": "Contenedor"},
+    "Rampla / Semirremolque 13.6m (28 Ton)": {"corto": "Rampla", "largo": 13.60, "ancho": 2.48, "alto": 2.70, "peso_max": 28000.0, "tipo": "Camión"},
+    "Camión Rígido Torton 8.5m (16 Ton)": {"corto": "Torton 8.5m", "largo": 8.50, "ancho": 2.45, "alto": 2.50, "peso_max": 16000.0, "tipo": "Camión"},
+    "Camión Mediano Reparto 6.5m (10 Ton)": {"corto": "Camión 6.5m", "largo": 6.50, "ancho": 2.45, "alto": 2.40, "peso_max": 10000.0, "tipo": "Camión"},
+    "Furgón Urbano 4.2m (1.8 Ton útil)": {"corto": "Furgón 4.2m", "largo": 4.20, "ancho": 2.05, "alto": 2.00, "peso_max": 1800.0, "tipo": "Furgón"},
+    "Personalizado (Medidas Manuales)": {"corto": "Personalizado", "largo": 12.00, "ancho": 2.45, "alto": 2.50, "peso_max": 24000.0, "tipo": "Camión"}
+}
+
+ORDEN_PRIORIDAD_FLOTA = ["40H", "40ST", "20H", "20ST", "Rampla", "Torton 8.5m", "Camión 6.5m", "Furgón 4.2m", "Personalizado"]
+
+defaults_estado = {
+    "menu_seleccion": "🏠 Portada Principal",
+    "tipo_stock": "Stock Promedio",
+    "bodegas_sel": [],
+    "skus_activos": [],
+    "skus_invalidos": [],
+    "df_original": None,
+    "df_resultados": None,
+    "mapa_columnas": None,
+    "historial_inbound": pd.DataFrame(columns=["Fecha", "Proveedor", "SKU", "Unidades", "Pallets_Generados", "Ubicacion_Sugerida", "Estado"]),
+    "ordenes_picking": [],
+    "manifiesto_transporte": [],
+    "res_transporte": None,
+    "layout_generado": False,
+    "res_layout_actual": None,
+    "kpi_layout_capacidad": 0,
+    "kpi_layout_ubicados": 0
+}
+for k, v in defaults_estado.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
 
 parametros_layout = {
     "l_bod": 50.0, "a_bod": 40.0, "alt_bod": 7.0, "cant_pilares_x": 4, "cant_pilares_y": 1,
@@ -46,15 +69,11 @@ parametros_layout = {
     "forma_pilar": "Cuadrado / Rectangular", "pilar_largo": 0.5, "pilar_ancho": 0.5
 }
 for k, v in parametros_layout.items():
-    if k not in st.session_state: st.session_state[k] = v
-
-if "layout_generado" not in st.session_state: st.session_state.layout_generado = False
-if "res_layout_actual" not in st.session_state: st.session_state.res_layout_actual = None
-if "kpi_layout_capacidad" not in st.session_state: st.session_state.kpi_layout_capacidad = 0
-if "kpi_layout_ubicados" not in st.session_state: st.session_state.kpi_layout_ubicados = 0
+    if k not in st.session_state:
+        st.session_state[k] = v
 
 css_styles = "<style>.box-3d{transition:all 0.25s cubic-bezier(0.25,0.8,0.25,1);cursor:crosshair;}.box-3d:hover{transform:scale(1.08) translateY(-3px);box-shadow:0 10px 20px rgba(0,0,0,0.4)!important;z-index:100!important;filter:brightness(1.1);}.cota-linea,.cota-linea-v{position:absolute;display:flex;align-items:center;justify-content:center;font-size:10px;color:#475569;font-weight:bold;background-repeat:no-repeat;}.cota-linea{border-left:1px solid #64748b;border-right:1px solid #64748b;background-image:linear-gradient(#64748b,#64748b);background-size:100% 1px;background-position:center;}.cota-linea-v{border-top:1px solid #64748b;border-bottom:1px solid #64748b;background-image:linear-gradient(#64748b,#64748b);background-size:1px 100%;background-position:center;flex-direction:column;}.cota-texto{background:white;padding:2px 4px;border-radius:3px;z-index:2;}.kpi-box{background:#ffffff;border:1px solid #e2e8f0;padding:15px;border-radius:8px;text-align:center;box-shadow:0 1px 3px rgba(0,0,0,0.1);}.kpi-title{font-size:11px;color:#64748b;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;}.kpi-value{font-size:24px;font-weight:700;color:#0f172a;}.kpi-box-danger{background:#fef2f2!important;border:1px solid #fecaca!important;}.kpi-value-danger{color:#dc2626!important;}</style>"
-color_styles = "<style>.hero-container-color{background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 50%,#0369a1 100%);border-radius:16px;padding:50px 30px;text-align:center;box-shadow:0 12px 30px rgba(15,23,42,0.25);margin-bottom:35px;}.hero-title-color{font-size:3.6rem;font-weight:900;color:#ffffff;letter-spacing:-1px;margin-bottom:14px;text-align:center;}.hero-subtitle-color{color:#e2e8f0;font-size:1.25rem;font-weight:400;max-width:850px;margin:0 auto;line-height:1.6;text-align:center;}.color-card{background:#ffffff;border-radius:14px;padding:25px;height:230px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 6px 18px rgba(0,0,0,0.05);transition:all 0.3s ease;margin-bottom:15px;border-top:5px solid #2563eb;}.color-card-green{border-top-color:#059669;}.color-card-purple{border-top-color:#7c3aed;}.color-card-amber{border-top-color:#d97706;}.color-card-rose{border-top-color:#e11d48;}.color-card:hover{box-shadow:0 12px 28px rgba(0,0,0,0.12);transform:translateY(-4px);}.card-icon-header{display:flex;align-items:center;justify-content:space-between;}.card-icon{font-size:2rem;}.card-tag-color{font-size:0.72rem;font-weight:800;padding:4px 12px;border-radius:20px;letter-spacing:0.5px;}.tag-blue{background:#dbeafe;color:#1e40af;}.tag-green{background:#d1fae5;color:#065f46;}.tag-purple{background:#ede9fe;color:#5b21b6;}.tag-soon{background:#f1f5f9;color:#64748b;}.color-card-title{color:#0f172a;font-size:1.25rem;font-weight:800;margin:10px 0 6px 0;}.color-card-desc{color:#475569;font-size:0.9rem;line-height:1.45;margin:0;}</style>"
+color_styles = "<style>.hero-container-color{background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 50%,#0369a1 100%);border-radius:16px;padding:42px 30px;text-align:center;box-shadow:0 12px 30px rgba(15,23,42,0.25);margin-bottom:28px;}.hero-title-color{font-size:3.2rem;font-weight:900;color:#ffffff;letter-spacing:-1px;margin-bottom:10px;text-align:center;}.hero-subtitle-color{color:#e2e8f0;font-size:1.15rem;font-weight:400;max-width:880px;margin:0 auto;line-height:1.5;text-align:center;}.color-card{background:#ffffff;border-radius:14px;padding:22px;height:215px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 6px 18px rgba(0,0,0,0.05);transition:all 0.3s ease;margin-bottom:12px;border-top:5px solid #2563eb;}.color-card-green{border-top-color:#059669;}.color-card-purple{border-top-color:#7c3aed;}.color-card-amber{border-top-color:#d97706;}.color-card-rose{border-top-color:#e11d48;}.color-card-cyan{border-top-color:#0891b2;}.color-card:hover{box-shadow:0 12px 28px rgba(0,0,0,0.12);transform:translateY(-4px);}.card-icon-header{display:flex;align-items:center;justify-content:space-between;}.card-icon{font-size:1.9rem;}.card-tag-color{font-size:0.72rem;font-weight:800;padding:4px 12px;border-radius:20px;letter-spacing:0.5px;}.tag-blue{background:#dbeafe;color:#1e40af;}.tag-green{background:#d1fae5;color:#065f46;}.tag-purple{background:#ede9fe;color:#5b21b6;}.tag-cyan{background:#cffafe;color:#155e75;}.color-card-title{color:#0f172a;font-size:1.18rem;font-weight:800;margin:8px 0 5px 0;}.color-card-desc{color:#475569;font-size:0.87rem;line-height:1.42;margin:0;}</style>"
 
 def clean_html(html_str):
     return "\n".join(line.strip() for line in html_str.split("\n"))
@@ -87,14 +106,12 @@ def procesar_datos(df_original):
     cols = list(df_original.columns)
     normalizados = {c: norm_txt(c) for c in cols}
     mapa = {}
-    mapa["sku"] = encontrar_columna(cols, ["codigo", "producto"]) or encontrar_columna(cols, ["sku"]) or encontrar_columna(cols, ["codigo"])
-    
+    mapa["sku"] = encontrar_columna(cols, ["codigo", "producto"]) or encontrar_columna(cols, ["sku"]) or encontrar_columna(cols, ["codigo"]) or cols[0]
     mapa["stock_promedio"] = encontrar_columna(cols, ["stock", "promedio"]) or encontrar_columna(cols, ["promedio"]) or encontrar_columna(cols, ["stock"])
     mapa["stock_maximo"] = encontrar_columna(cols, ["stock", "maximo"]) or encontrar_columna(cols, ["maximo"]) or mapa["stock_promedio"]
     mapa["stock"] = mapa["stock_promedio"]
-    
-    mapa["peso"] = encontrar_columna(cols, ["peso"], ["total", "pallet"])
-    mapa["formato"] = encontrar_columna(cols, ["formato", "principal"])
+    mapa["peso"] = encontrar_columna(cols, ["peso"], ["total", "pallet", "optimo", "excel"])
+    mapa["formato"] = encontrar_columna(cols, ["formato", "principal"]) or encontrar_columna(cols, ["formato"])
     largos = [c for c in cols if "largo" in normalizados[c] and "pallet" not in normalizados[c]]
     anchos = [c for c in cols if "ancho" in normalizados[c] and "pallet" not in normalizados[c]]
     altos = [c for c in cols if "alto" in normalizados[c] and "pallet" not in normalizados[c] and "altura" not in normalizados[c]]
@@ -104,20 +121,19 @@ def procesar_datos(df_original):
     mapa["alto"] = altos[0] if altos else None
     mapa["largo_pallet"] = me_lp = encontrar_columna(cols, ["largo", "pallet"])
     mapa["ancho_pallet"] = me_ap = encontrar_columna(cols, ["ancho", "pallet"])
-    mapa["altura_pallet"] = encontrar_columna(cols, ["altura", "pallet"], ["total", "paletizada"]) or me_lp or me_ap
+    mapa["altura_pallet"] = encontrar_columna(cols, ["altura", "pallet"], ["total", "paletizada", "palletizada"]) or me_lp or me_ap
     mapa["unidades_pallet"] = encontrar_columna(cols, ["unidades", "pallet"])
-    mapa["altura_total"] = encontrar_columna(cols, ["altura", "total", "pallet"]) or me_lp or encontrar_columna(cols, ["altura", "paletizada"])
-    
+    mapa["altura_total"] = encontrar_columna(cols, ["altura", "total", "pallet"]) or encontrar_columna(cols, ["altura", "paletizada"]) or encontrar_columna(cols, ["altura", "palletizada"]) or me_lp
     mapa["abc"] = encontrar_columna(cols, ["abc"], ["xyz"])
     mapa["xyz"] = encontrar_columna(cols, ["xyz"], ["abc"])
     mapa["abc_xyz"] = encontrar_columna(cols, ["abc", "xyz"])
     mapa["familia"] = encontrar_columna(cols, ["familia"])
     mapa["bodega"] = encontrar_columna(cols, ["bodega"])
     mapa["ranking"] = encontrar_columna(cols, ["ranking"])
+    mapa["apilable"] = encontrar_columna(cols, ["apilable"])
 
     df_trabajo = df_original.copy()
-    
-    if "Pallets_Totales_Optimo" in df_trabajo.columns:
+    if ("Pallets_Totales_Optimo" in df_trabajo.columns or "PALLETS_TOTALES_OPTIMOS" in df_trabajo.columns) and mapa["largo"] is None:
         mapa["is_opt_report"] = True
         mapa["stock"] = "Stock" if "Stock" in df_trabajo.columns else mapa.get("stock")
         mapa["stock_promedio"] = "Stock_Promedio" if "Stock_Promedio" in df_trabajo.columns else mapa.get("stock")
@@ -129,17 +145,19 @@ def procesar_datos(df_original):
         mapa["familia"] = "Familia" if "Familia" in df_trabajo.columns else mapa.get("familia")
         mapa["bodega"] = "Bodega" if "Bodega" in df_trabajo.columns else mapa.get("bodega")
         mapa["ranking"] = "Ranking" if "Ranking" in df_trabajo.columns else mapa.get("ranking")
-        
         df_trabajo[mapa["sku"]] = df_trabajo[mapa["sku"]].astype(str).str.strip()
-        if mapa.get("abc"): df_trabajo[mapa["abc"]] = df_trabajo[mapa["abc"]].fillna("C").astype(str).str.strip().str.upper()
-        if mapa.get("xyz"): df_trabajo[mapa["xyz"]] = df_trabajo[mapa["xyz"]].fillna("Z").astype(str).str.strip().str.upper()
+        if mapa.get("abc") and mapa["abc"] in df_trabajo.columns: df_trabajo[mapa["abc"]] = df_trabajo[mapa["abc"]].fillna("C").astype(str).str.strip().str.upper()
+        if mapa.get("xyz") and mapa["xyz"] in df_trabajo.columns: df_trabajo[mapa["xyz"]] = df_trabajo[mapa["xyz"]].fillna("Z").astype(str).str.strip().str.upper()
         return df_trabajo, mapa
     else:
         mapa["is_opt_report"] = False
         df_trabajo[mapa["sku"]] = df_trabajo[mapa["sku"]].astype(str).str.strip()
-        if mapa.get("abc"): df_trabajo[mapa["abc"]] = df_trabajo[mapa["abc"]].fillna("C").astype(str).str.strip().str.upper()
-        if mapa.get("xyz"): df_trabajo[mapa["xyz"]] = df_trabajo[mapa["xyz"]].fillna("Z").astype(str).str.strip().str.upper()
-        return pd.concat([df_trabajo, df_trabajo.apply(lambda fila: precalcular_fila(fila, mapa), axis=1)], axis=1), mapa
+        if mapa.get("abc") and mapa["abc"] in df_trabajo.columns: df_trabajo[mapa["abc"]] = df_trabajo[mapa["abc"]].fillna("C").astype(str).str.strip().str.upper()
+        if mapa.get("xyz") and mapa["xyz"] in df_trabajo.columns: df_trabajo[mapa["xyz"]] = df_trabajo[mapa["xyz"]].fillna("Z").astype(str).str.strip().str.upper()
+        precalc = df_trabajo.apply(lambda fila: precalcular_fila(fila, mapa), axis=1)
+        for col_p in precalc.columns:
+            df_trabajo[col_p] = precalc[col_p]
+        return df_trabajo, mapa
 
 def mejor_distribucion_filas(largo, ancho, largo_pallet, ancho_pallet):
     if not all(es_numero(v) and float(v) > 0 for v in [largo, ancho, largo_pallet, ancho_pallet]): return {"cantidad": 0, "cajas": [], "filas": []}
@@ -158,7 +176,7 @@ def mejor_distribucion_filas(largo, ancho, largo_pallet, ancho_pallet):
         y += fila["ancho"]
     return {"cantidad": mejor["cantidad"], "cajas": cajas}
 
-def valor_col(fila, key, mapa): 
+def valor_col(fila, key, mapa):
     col = mapa.get(key)
     return fila[col] if col is not None and col in fila.index else np.nan
 
@@ -173,20 +191,27 @@ def precalcular_fila(fila, mapa):
     if math.isinf(niv_opt) or niv_opt <= 0: niv_opt = max(1, int(round(cap_base / u_niv))) if (es_numero(cap_base) and u_niv > 0) else 1
     return pd.Series({"Capacidad_Excel": cap_base, "Capacidad_Optima": int(u_niv * niv_opt), "Unidades_Por_Nivel": u_niv, "Niveles_Optimos": niv_opt})
 
+def clasificar_estado_simple(estado_str):
+    st_up = str(estado_str).upper()
+    if "SOBREPESO" in st_up or "PELIGRO" in st_up: return "🚨 SOBREPESO (>1200kg)"
+    if "SIN STOCK" in st_up: return "❌ SIN STOCK"
+    if "REVISAR" in st_up: return "⚠️ REVISAR DATOS"
+    if "EXCEL:" in st_up: return "🔄 OPTIMIZABLE"
+    return "✅ OK"
+
 def calcular_metricas_dinamicas(fila, mapa, modo="EXCEL"):
     escenario_stock = st.session_state.get("tipo_stock", "Stock Promedio")
     key_stock = "stock_maximo" if escenario_stock == "Stock Máximo" else "stock_promedio"
-    
     if mapa.get("is_opt_report"):
         col_stock = mapa.get(key_stock, mapa.get("stock", "Stock"))
         if col_stock not in fila.index: col_stock = mapa.get("stock", "Stock")
         stock = a_float(fila.get(col_stock), 0)
-        
         if modo == "OPTIMO":
-            cap_usada, pallets_comp, efi_vol, estado = a_float(fila.get("Capacidad_Optima"), 0), a_float(fila.get("Pallets_Completos_Optimo"), 0), a_float(fila.get("Eficiencia_Vol_Optimo_%"), np.nan), str(fila.get("Estado_Optimo", "OK"))
+            cap_usada, efi_vol, estado = a_float(fila.get("Capacidad_Optima"), 0), a_float(fila.get("Eficiencia_Vol_Optimo_%"), np.nan), str(fila.get("Estado_Optimo", "OK"))
+            peso_rep = a_float(fila.get("Peso_Pallet_Optimo_kg"), np.nan)
         else:
-            cap_usada, pallets_comp, efi_vol, estado = a_float(fila.get("Capacidad_Excel"), 0), a_float(fila.get("Pallets_Completos_Excel"), 0), a_float(fila.get("Eficiencia_Vol_Excel_%"), np.nan), str(fila.get("Estado_Excel", "OK"))
-        
+            cap_usada, efi_vol, estado = a_float(fila.get("Capacidad_Excel"), 0), a_float(fila.get("Eficiencia_Vol_Excel_%"), np.nan), str(fila.get("Estado_Excel", "OK"))
+            peso_rep = a_float(fila.get("Peso_Pallet_Excel_kg"), np.nan)
         pallets = int(math.ceil(stock / cap_usada)) if stock > 0 and cap_usada > 0 else 0
         ult_unids = (stock - (pallets - 1) * cap_usada) if pallets > 0 else 0
         if ult_unids == 0 and stock > 0: ult_unids = cap_usada
@@ -194,37 +219,54 @@ def calcular_metricas_dinamicas(fila, mapa, modo="EXCEL"):
         u_sob = 0 if ult_unids == cap_usada else ult_unids
         ult_pct = (ult_unids / cap_usada * 100) if cap_usada > 0 else 0
         peso_u = a_float(valor_col(fila, "peso", mapa))
-        peso_pal = (cap_usada * peso_u) + PESO_MADERA_PALLET if es_numero(peso_u) else np.nan
-        
+        peso_pal = peso_rep if es_numero(peso_rep) else ((cap_usada * peso_u) + PESO_MADERA_PALLET if es_numero(peso_u) else 600.0)
         return {"Capacidad_Usada": cap_usada, "Pallets": int(pallets), "Unidades_Ultimo": ult_unids, "Ocupacion_Ultimo": ult_pct, "Peso_Pallet": peso_pal, "Estado": estado, "Cap_Excel": a_float(fila.get("Capacidad_Excel"), 0), "Cap_Optima": a_float(fila.get("Capacidad_Optima"), 0), "Eficiencia_Volumen": efi_vol, "Pallets_Completos": int(pallets_comp), "Unidades_Sobrante": u_sob, "Stock": stock}
 
     stock = a_float(valor_col(fila, key_stock, mapa), 0)
     cap_ex, cap_op = a_float(fila.get("Capacidad_Excel"), 0), int(fila.get("Capacidad_Optima", 0))
     peso_u, largo, ancho, alto = a_float(valor_col(fila, "peso", mapa)), a_float(valor_col(fila, "largo", mapa)), a_float(valor_col(fila, "ancho", mapa)), a_float(valor_col(fila, "alto", mapa))
     l_p, a_p, alt_p, alt_t = a_float(valor_col(fila, "largo_pallet", mapa), 120), a_float(valor_col(fila, "ancho_pallet", mapa), 120), a_float(valor_col(fila, "altura_pallet", mapa), 15), a_float(valor_col(fila, "altura_total", mapa))
-    
     cap_usada = cap_op if (modo == "OPTIMO" and cap_op > 0) else int(round(cap_ex)) if (modo == "EXCEL" and es_numero(cap_ex) and cap_ex > 0) else cap_op
     pallets = int(math.ceil(stock / cap_usada)) if stock > 0 and cap_usada > 0 else 0
     ult_unids = (stock - (pallets - 1) * cap_usada) if pallets > 0 else 0
     if ult_unids == 0 and stock > 0: ult_unids = cap_usada
-    
     pallets_comp = pallets - 1 if pallets > 0 and ult_unids < cap_usada else pallets
     u_sob = 0 if ult_unids == cap_usada else ult_unids
-    peso_pal = (cap_usada * peso_u) + PESO_MADERA_PALLET if es_numero(peso_u) else np.nan
-    
+    peso_pal = (cap_usada * peso_u) + PESO_MADERA_PALLET if es_numero(peso_u) else 600.0
     vol_prod = (largo * ancho * alto * cap_usada) if all(es_numero(v) for v in [largo, ancho, alto]) else np.nan
     vol_pallet = (l_p * a_p * (alt_t - alt_p)) if all(es_numero(v) for v in [l_p, a_p, alt_t, alt_p]) else np.nan
     efi_vol = (vol_prod / vol_pallet * 100) if es_numero(vol_prod) and es_numero(vol_pallet) and vol_pallet > 0 else np.nan
-
     estado = "OK"
     if stock <= 0: estado = "SIN STOCK"
     elif cap_usada <= 0: estado = "REVISAR DATOS"
     elif es_numero(peso_pal) and peso_pal > MAX_PESO_PALLET: estado = "⚠️ PELIGRO: SOBREPESO (>1200kg)"
     elif modo == "EXCEL" and abs((cap_op - cap_ex) if es_numero(cap_ex) else 0) > 0: estado = f"⚠️ EXCEL: {int(cap_ex)}u | ÓPTIMO: {cap_op}u"
-
     return {"Capacidad_Usada": cap_usada, "Pallets": pallets, "Unidades_Ultimo": ult_unids, "Ocupacion_Ultimo": (ult_unids / cap_usada * 100) if cap_usada > 0 else 0, "Peso_Pallet": peso_pal, "Estado": estado, "Cap_Excel": cap_ex, "Cap_Optima": cap_op, "Eficiencia_Volumen": efi_vol, "Pallets_Completos": pallets_comp, "Unidades_Sobrante": u_sob, "Stock": stock}
 
-# REPORTE DE 3 HOJAS EN CUBICADORA
+def formatear_resumen_flota(camiones):
+    if not camiones:
+        return "0 Unidades"
+    conteo = Counter(c.get("corto", "Unidad") for c in camiones)
+    claves_ord = sorted(conteo.keys(), key=lambda k: ORDEN_PRIORIDAD_FLOTA.index(k) if k in ORDEN_PRIORIDAD_FLOTA else 99)
+    partes = []
+    for corto in claves_ord:
+        cant = conteo[corto]
+        if corto in ("40H", "40ST", "20H", "20ST"):
+            partes.append(f"{cant} de {corto}")
+        elif corto == "Rampla":
+            partes.append(f"{cant} Rampla" if cant == 1 else f"{cant} Ramplas")
+        elif corto == "Torton 8.5m":
+            partes.append(f"{cant} Torton 8.5m" if cant == 1 else f"{cant} Tortons 8.5m")
+        elif corto == "Camión 6.5m":
+            partes.append(f"{cant} Camión 6.5m" if cant == 1 else f"{cant} Camiones 6.5m")
+        elif corto == "Furgón 4.2m":
+            partes.append(f"{cant} Furgón 4.2m" if cant == 1 else f"{cant} Furgones 4.2m")
+        else:
+            partes.append(f"{cant} {corto}")
+    if len(partes) == 1:
+        return partes[0]
+    return ", ".join(partes[:-1]) + " y " + partes[-1]
+
 def generar_excel_descarga(df_original, df_resultados, mapa):
     output = io.BytesIO()
     comparativo_rows = []
@@ -242,41 +284,92 @@ def generar_excel_descarga(df_original, df_resultados, mapa):
         })
     with pd.ExcelWriter(output, engine='openpyxl') as writer:
         pd.DataFrame(comparativo_rows).to_excel(writer, sheet_name="1_Analisis_Comparativo", index=False)
-        df_original.loc[df_resultados.index].copy().to_excel(writer, sheet_name="2_Data_Original_Filtr", index=False)
-        df_resultados.to_excel(writer, sheet_name="3_Data_Optimizada_Filtr", index=False)
+        df_original.loc[df_resultados.index].copy().to_excel(writer, sheet_name="2_Data_Original_Filtrada", index=False)
+        df_resultados.to_excel(writer, sheet_name="3_Data_Optimizada_Filtrada", index=False)
     output.seek(0)
     return output
 
-# REPORTE DE 3 HOJAS EN LAYOUT WMS
 def generar_wms_excel(df_base, almacen, mapa):
-    pos = {}
-    slots_rows = []
+    pos, slots_rows = {}, []
     for s in almacen:
-        if s['ocupado']: 
-            pos.setdefault(str(s['sku']).upper(), []).append(s['id_posicion'])
-        slots_rows.append({
-            "ID_Posicion": s['id_posicion'], "Pasillo": s['letra_pasillo'], "Modulo": s['modulo'],
-            "Nivel": s['nivel'], "Slot": s['slot'], "SKU": s.get('sku', 'VACIO'),
-            "Estado": "Ocupado" if s['ocupado'] else "Vacío", "Zona_ABC": s.get('abc', 'N/D'),
-            "Es_Mixto": "SI" if s.get('es_mixto') else "NO"
-        })
-        
+        if s['ocupado']: pos.setdefault(str(s['sku']).upper(), []).append(s['id_posicion'])
+        slots_rows.append({"ID_Posicion": s['id_posicion'], "Pasillo": s['letra_pasillo'], "Modulo": s['modulo'], "Nivel": s['nivel'], "Slot": s['slot'], "SKU": s.get('sku', 'VACIO'), "Estado": "Ocupado" if s['ocupado'] else "Vacío", "Zona_ABC": s.get('abc', 'N/D'), "Es_Mixto": "SI" if s.get('es_mixto') else "NO"})
     df_exp = df_base.copy()
     col_sku = mapa.get("sku", df_exp.columns[0])
     df_exp['Posiciones_Layout_WMS'] = df_exp[col_sku].apply(lambda x: ", ".join(pos.get(str(x).strip().upper(), ["Sin Ubicar"])))
-    
-    resumen_data = [{
-        "Total_Slots_Racks": len(almacen),
-        "Total_Slots_Ocupados": sum(1 for s in almacen if s['ocupado']),
-        "Total_Slots_Vacios": sum(1 for s in almacen if not s['ocupado']),
-        "Porcentaje_Ocupacion": f"{(sum(1 for s in almacen if s['ocupado'])/len(almacen)*100):.1f}%" if almacen else "0%"
-    }]
-    
+    ocupados = sum(1 for s in almacen if s['ocupado'])
+    resumen_data = [{"Total_Slots_Racks": len(almacen), "Total_Slots_Ocupados": ocupados, "Total_Slots_Vacios": len(almacen) - ocupados, "Porcentaje_Ocupacion": f"{(ocupados/len(almacen)*100):.1f}%" if almacen else "0%"}]
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as w:
         df_exp.to_excel(w, sheet_name="1_Asignacion_WMS", index=False)
         pd.DataFrame(slots_rows).to_excel(w, sheet_name="2_Mapa_Malla_Slots", index=False)
         pd.DataFrame(resumen_data).to_excel(w, sheet_name="3_Resumen_Capacidad", index=False)
+    output.seek(0)
+    return output
+
+def generar_manifiesto_transporte_excel(camiones):
+    output = io.BytesIO()
+    frase_ejecutiva = formatear_resumen_flota(camiones)
+    conteo_tipos = {}
+    for c in camiones:
+        clave = c.get("corto", "Unidad")
+        if clave not in conteo_tipos:
+            conteo_tipos[clave] = {"Tipo_Equipo": c.get("veh_nombre", clave), "Codigo_Corto": clave, "Cantidad_Unidades": 0, "Medidas_Utiles_m": f"{c['l']:.2f} x {c['a']:.2f} x {c['h']:.2f}", "Capacidad_Max_Unit_kg": c["p_max"], "Total_Pallets_Asignados": 0, "Peso_Total_Asignado_kg": 0.0, "Ocupacion_Piso_Prom_%": []}
+        conteo_tipos[clave]["Cantidad_Unidades"] += 1
+        conteo_tipos[clave]["Total_Pallets_Asignados"] += len(c["items"])
+        conteo_tipos[clave]["Peso_Total_Asignado_kg"] += c["peso_actual"]
+        conteo_tipos[clave]["Ocupacion_Piso_Prom_%"].append(c["pct_piso"])
+
+    filas_ejecutivo = [{
+        "Propuesta_Consolidada": frase_ejecutiva,
+        "Codigo_Equipo": v["Codigo_Corto"],
+        "Descripcion_Unidad": v["Tipo_Equipo"],
+        "Unidades_Requeridas": v["Cantidad_Unidades"],
+        "Dimensiones_Internas_m": v["Medidas_Utiles_m"],
+        "Payload_Max_kg": v["Capacidad_Max_Unit_kg"],
+        "Pallets_Totales": v["Total_Pallets_Asignados"],
+        "Peso_Total_kg": round(v["Peso_Total_Asignado_kg"], 1),
+        "Ocupacion_Piso_Promedio_%": round(float(np.mean(v["Ocupacion_Piso_Prom_%"])), 1)
+    } for v in conteo_tipos.values()]
+
+    resumen_flota, detalle_estiba = [], []
+    for cam in camiones:
+        cid = cam["id_camion"]
+        v_nom = cam.get("veh_nombre", "Unidad")
+        v_cor = cam.get("corto", "UND")
+        resumen_flota.append({
+            "Vehiculo_ID": f"Unidad #{cid:02d} ({v_cor})",
+            "Tipo_Unidad": v_nom,
+            "Dimensiones_m": f"{cam['l']:.2f}x{cam['a']:.2f}x{cam['h']:.2f}",
+            "Pallets_Cargados": len(cam["items"]),
+            "Peso_Total_kg": round(cam["peso_actual"], 1),
+            "Capacidad_Peso_%": round(cam["pct_peso"], 1),
+            "Ocupacion_Piso_%": round(cam["pct_piso"], 1),
+            "Ocupacion_Volumen_%": round(cam["pct_vol"], 1),
+            "Centro_Gravedad_X_m": round(cam["cog_x"], 2),
+            "Centro_Gravedad_Y_m": round(cam["cog_y"], 2),
+            "Balance_Ejes": cam["estado_cog"]
+        })
+        for idx_p, it in enumerate(cam["items"], 1):
+            detalle_estiba.append({
+                "Vehiculo_ID": f"Unidad #{cid:02d} ({v_cor})",
+                "Tipo_Unidad": v_cor,
+                "Orden_Carga": idx_p,
+                "SKU": it["sku"],
+                "Nivel_Estiba": f"Nivel {it['nivel_estiba']}",
+                "Tipo_Pallet": "Saldo" if it.get("es_saldo") else "Completo",
+                "Pos_X_Fondo_m": round(it["x"], 2),
+                "Pos_Y_Ancho_m": round(it["y"], 2),
+                "Pos_Z_Base_m": round(it["z"], 2),
+                "Largo_m": round(it["dx"], 2),
+                "Ancho_m": round(it["dy"], 2),
+                "Alto_m": round(it["dz"], 2),
+                "Peso_kg": round(it["peso"], 1)
+            })
+    with pd.ExcelWriter(output, engine="openpyxl") as w:
+        pd.DataFrame(filas_ejecutivo).to_excel(w, sheet_name="1_Propuesta_Flota_IA", index=False)
+        pd.DataFrame(resumen_flota).to_excel(w, sheet_name="2_Detalle_Por_Camion", index=False)
+        pd.DataFrame(detalle_estiba).to_excel(w, sheet_name="3_Plano_Estiba_Pallets", index=False)
     output.seek(0)
     return output
 
@@ -365,11 +458,11 @@ def renderizar_3d_plotly(fila, mapa, cap_usada, total_unidades=None):
         niv += 1
     fig = go.Figure(data=[m_base.obtener_trazo(), m_carga.obtener_trazo()])
     sku_name = valor_col(fila, "sku", mapa)
-    _ = fig.update_layout(title=dict(text=f"<b>📦 Pallet Unitario ({sku_name})</b>", x=0.5, font=dict(size=11, color="#475569")), scene=dict(xaxis=dict(visible=False), yaxis=dict(visible=False), zaxis=dict(visible=False), aspectmode='data'), margin=dict(r=0,l=0,b=0,t=25), height=300)
+    fig.update_layout(title=dict(text=f"<b>📦 Pallet Unitario ({sku_name})</b>", x=0.5, font=dict(size=11, color="#475569")), scene=dict(xaxis=dict(visible=False), yaxis=dict(visible=False), zaxis=dict(visible=False), aspectmode='data'), margin=dict(r=0,l=0,b=0,t=25), height=300)
     return fig
 
 # ============================================================
-# 3. MOTOR DE CÁLCULO LAYOUT 3D (CON CONSOLIDACIÓN DE SALDOS)
+# 3. MOTOR DE CÁLCULO LAYOUT 3D & MOTOR DE TRANSPORTE (TMS IA)
 # ============================================================
 def preparar_df_layout(df_base, mapa, modo):
     df_l = pd.DataFrame({'SKU': df_base[mapa['sku']]})
@@ -378,15 +471,13 @@ def preparar_df_layout(df_base, mapa, modo):
     df_l['Pallets_Completos_Optimo'], df_l['Unidades_Sobrante_Optimo'], df_l['Capacidad_Optima'] = [m['Pallets_Completos'] for m in metrics], [m['Unidades_Sobrante'] for m in metrics], [m['Cap_Optima'] for m in metrics]
     col_alto = mapa.get('altura_total') if mapa.get('altura_total') in df_base.columns else mapa.get('alto')
     df_l['Alto_m'] = pd.to_numeric(df_base[col_alto], errors='coerce').fillna(120) / 100.0 if col_alto and col_alto in df_base.columns else 1.2
-    
-    # EXTRAER BODEGA PARA FILTROS
+    df_l['Largo_Pal_m'] = pd.to_numeric(df_base[mapa['largo_pallet']], errors='coerce').fillna(120) / 100.0 if mapa.get('largo_pallet') and mapa['largo_pallet'] in df_base.columns else 1.2
+    df_l['Ancho_Pal_m'] = pd.to_numeric(df_base[mapa['ancho_pallet']], errors='coerce').fillna(100) / 100.0 if mapa.get('ancho_pallet') and mapa['ancho_pallet'] in df_base.columns else 1.0
     df_l['Bodega'] = df_base[mapa['bodega']].astype(str) if mapa.get('bodega') and mapa['bodega'] in df_base.columns else 'N/D'
-    
     abc = df_base[mapa.get('abc')].fillna('C').astype(str).str.strip().str.upper() if mapa.get('abc') and mapa.get('abc') in df_base.columns else pd.Series('C', index=df_base.index)
     xyz = df_base[mapa.get('xyz')].fillna('Z').astype(str).str.strip().str.upper() if mapa.get('xyz') and mapa.get('xyz') in df_base.columns else pd.Series('Z', index=df_base.index)
     df_l['ABC_XYZ'] = df_base[mapa.get('abc_xyz')].fillna(abc + xyz).astype(str).str.strip().str.upper() if mapa.get('abc_xyz') and mapa.get('abc_xyz') in df_base.columns else abc + xyz
-    df_l['ABC_XYZ'] = df_l['ABC_XYZ'].replace({'N/D': 'CZ', 'N/DN/D': 'CZ', 'NAN': 'CZ'})
-    df_l['ABC_XYZ'] = df_l['ABC_XYZ'].astype(pd.CategoricalDtype(categories=['AX','AY','AZ','BX','BY','BZ','CX','CY','CZ'], ordered=True))
+    df_l['ABC_XYZ'] = df_l['ABC_XYZ'].replace({'N/D': 'CZ', 'N/DN/D': 'CZ', 'NAN': 'CZ'}).astype(pd.CategoricalDtype(categories=['AX','AY','AZ','BX','BY','BZ','CX','CY','CZ'], ordered=True))
     df_l['Formato'], df_l['ABC'] = df_base[mapa.get('formato')] if mapa.get('formato') and mapa.get('formato') in df_base.columns else 'N/D', abc.replace({'N/D': 'C', 'NAN': 'C'})
     return df_l[df_l['Cantidad_Pallets'] > 0].sort_values(by='ABC_XYZ').reset_index(drop=True)
 
@@ -397,82 +488,61 @@ def motor_calculo_layout(df_activa, is_vertical, pal_v, conf):
         if 'Flujo en U' in flujo: sz.extend([{'x1': l_m*0.25 - w_p/2, 'y1': 0, 'x2': l_m*0.25 + w_p/2, 'y2': 6}, {'x1': l_m*0.75 - w_p/2, 'y1': 0, 'x2': l_m*0.75 + w_p/2, 'y2': 6}])
         elif 'Flujo en I' in flujo: sz.extend([{'x1': l_m/2 - w_p/2, 'y1': 0, 'x2': l_m/2 + w_p/2, 'y2': 6}, {'x1': l_m/2 - w_p/2, 'y1': a_m-6, 'x2': l_m/2 + w_p/2, 'y2': a_m}])
         elif 'Flujo en L' in flujo: sz.extend([{'x1': max(1, l_m*0.15 - w_p/2), 'y1': 0, 'x2': max(1, l_m*0.15 - w_p/2)+w_p, 'y2': 6}, {'x1': l_m-6, 'y1': max(1, a_m*0.85 - w_p/2), 'x2': l_m, 'y2': max(1, a_m*0.85 - w_p/2)+w_p}])
-    
     ap_w, pp_d, ap_h = 1.2, 1.2, float(df_activa['Alto_m'].max()) if not df_activa.empty else 1.2
     v_l, v_a = (a_m, l_m) if is_vertical else (l_m, a_m)
     t_m, a_n_v = 0.10, ap_h + 0.27
     niv = max(1, sum(1 for n in range(50) if n*a_n_v+ap_h+0.15 <= alt_m and n*a_n_v <= conf['alt_grua']))
     l_mod = (ap_w * pal_v) + (0.10 * (pal_v + 1)) + t_m
-    
     pegar_pared = conf.get('racks_en_pared', False)
     offset_y = 0.0 if pegar_pared else 2.0
     offset_x = 0.0 if pegar_pared else 2.0
-    
-    a_b = (pp_d * 2) + conf['pasillo']
     s_c = conf['cant_pas_trans'] + 1
-    
     espacio_x_disp = v_l - offset_x - (2.0 if not pegar_pared else 0.5)
     m_x_s = math.floor(((espacio_x_disp - ((s_c-1) * (conf['ancho_pas_trans'] if conf['cant_pas_trans']>0 else 0))) / s_c) / l_mod) if s_c > 0 else 0
-    
     dp_x, dp_y, cx, cy = conf['dist_pilares_x'], conf['dist_pilares_y'], conf['cant_pilares_x'], conf['cant_pilares_y']
     dxr, nx = (l_m / (cx + 1), cx) if cx > 0 else (dp_x, math.floor(l_m / dp_x) if dp_x > 0 else 0)
     dyr, ny = (a_m / (cy + 1), cy) if cy > 0 else (dp_y, math.floor(a_m / dp_y) if dp_y > 0 else 0)
     pil_r = [(px * dxr, py * dyr) for px in range(1, nx + 1) for py in range(1, ny + 1)]
     v_pil = [(py, px) for px, py in pil_r] if is_vertical else pil_r
-    
-    y_cursor = offset_y
-    filas_y = []
+    y_cursor, filas_y = offset_y, []
     if pegar_pared:
         filas_y.append([(y_cursor, 'A')])
         y_cursor += pp_d + conf['pasillo']
-        
     while y_cursor + (pp_d * 2) <= v_a - (0.0 if pegar_pared else 2.0):
         filas_y.append([(y_cursor, 'A'), (y_cursor + pp_d, 'B')])
         y_cursor += (pp_d * 2) + conf['pasillo']
-        
     if pegar_pared and (y_cursor + pp_d <= v_a):
         filas_y.append([(y_cursor, 'A')])
-    
-    p_l = conf.get('pilar_largo', 0.5)
-    p_a = conf.get('pilar_ancho', 0.5)
-    
-    m_v, m_l, alm = 0, [] , []
+    p_l, p_a = conf.get('pilar_largo', 0.5), conf.get('pilar_ancho', 0.5)
+    m_v, m_l, alm = 0, [], []
     for f, lados in enumerate(filas_y):
         l_pas = chr(64 + f + 1) if f+1 <= 26 else f"P{f+1}"
         for s in range(s_c):
             x_ini = offset_x + s * (m_x_s * l_mod + (conf['ancho_pas_trans'] if conf['cant_pas_trans']>0 else 0))
             for m in range(m_x_s):
-                xp = x_ini + (m * l_mod)
-                n_m = (s * m_x_s) + m + 1
+                xp, n_m = x_ini + (m * l_mod), (s * m_x_s) + m + 1
                 for yr, lado in lados:
                     rx1, ry1, rx2, ry2 = (yr, xp, yr+pp_d, xp+l_mod) if is_vertical else (xp, yr, xp+l_mod, yr+pp_d)
                     if any(not (rx2+1.5<o['x'] or rx1-1.5>o['x']+o['w'] or ry2+1.5<o['y'] or ry1-1.5>o['y']+o['d']) for o in conf.get('oficinas', [])) or any(not (rx2<z['x1'] or rx1>z['x2'] or ry2<z['y1'] or ry1>z['y2']) for z in sz): continue
-                    
                     b_p = any(xp - p_l/2 <= px <= xp + l_mod + p_l/2 and yr - p_a/2 <= py <= yr + pp_d + p_a/2 for px, py in v_pil)
                     m_l.append({'x': xp, 'y': yr, 'bloqueado': b_p})
-                    if not b_p: 
+                    if not b_p:
                         m_v += 1
                         for n in range(niv):
                             for p_i in range(pal_v):
                                 alm.append({'id_posicion': f"{l_pas}-{n_m:02d}-{n+1}{lado}-{p_i+1}", 'letra_pasillo': l_pas, 'pasillo': f+1, 'lado': lado, 'modulo': n_m, 'nivel': n+1, 'slot': p_i+1, 'x': xp, 'y': yr, 'x_pal': xp + t_m + 0.10 + (p_i * 1.3), 'z': n * a_n_v, 'ocupado': False})
     alm.sort(key=lambda x: (x['letra_pasillo'], x['nivel'], x['x'], x['y']))
-    
-    pallets_a_ubicar = []
-    saldos_pendientes = []
+    pallets_a_ubicar, saldos_pendientes = [], []
     for _, row in df_activa.iterrows():
         c = int(row.get("Cantidad_Pallets", 0))
         if c <= 0: continue
         p_c = int(row.get("Pallets_Completos_Optimo", c)) if pd.notna(row.get("Pallets_Completos_Optimo")) else c
-        sku = str(row["SKU"]).strip().upper()
-        abc = str(row.get("ABC", "C"))
-        abc_xyz = str(row.get("ABC_XYZ", "CZ"))
+        sku, abc, abc_xyz = str(row["SKU"]).strip().upper(), str(row.get("ABC", "C")), str(row.get("ABC_XYZ", "CZ"))
         es_cilindro = es_formato_circular(row.get("Formato", ""))
         alt_full = float(row.get("Alto_m", ap_h))
-        peso_kg = float(row.get("Peso_Pallet_kg", 500))
-        
+        peso_kg = float(row.get("Peso_Pallet_kg", 500)) if pd.notna(row.get("Peso_Pallet_kg")) else 500.0
         for _ in range(p_c):
             pallets_a_ubicar.append({"sku": sku, "abc": abc, "abc_xyz": abc_xyz, "es_cilindro": es_cilindro, "alt_p": alt_full, "es_saldo": False, "es_mixto": False, "peso": peso_kg})
-            
         if c > p_c:
             cap_opt = max(row.get("Capacidad_Optima", 1), 1)
             u_sob = row.get("Unidades_Sobrante_Optimo", cap_opt)
@@ -481,10 +551,7 @@ def motor_calculo_layout(df_activa, is_vertical, pal_v, conf):
 
     if conf.get("consolidar_saldos", False):
         saldos_pendientes.sort(key=lambda x: (x["es_cilindro"], x["abc"]))
-        bin_actual = []
-        vol_actual = 0.0
-        peso_actual = 0.0
-        
+        bin_actual, vol_actual, peso_actual = [], 0.0, 0.0
         for s in saldos_pendientes:
             if (vol_actual + s["pct"] <= 1.05) and (peso_actual + s["peso"] <= conf.get("peso_max_grua", 1500.0)):
                 bin_actual.append(s); vol_actual += s["pct"]; peso_actual += s["peso"]
@@ -493,8 +560,7 @@ def motor_calculo_layout(df_activa, is_vertical, pal_v, conf):
                     skus_mix = [b["sku"] for b in bin_actual]
                     txt_sku = "MIXTO: " + ", ".join(skus_mix[:3]) + ("..." if len(skus_mix)>3 else "")
                     pallets_a_ubicar.append({"sku": txt_sku, "abc": bin_actual[0]["abc"], "abc_xyz": bin_actual[0]["abc_xyz"], "es_cilindro": bin_actual[0]["es_cilindro"], "alt_p": max([b["alt_p_full"] for b in bin_actual]) * min(1.0, vol_actual), "es_saldo": False, "es_mixto": True, "peso": peso_actual})
-                bin_actual = [s]; vol_actual = s["pct"]; peso_actual = s["peso"]
-                
+                bin_actual, vol_actual, peso_actual = [s], s["pct"], s["peso"]
         if bin_actual:
             skus_mix = [b["sku"] for b in bin_actual]
             txt_sku = "MIXTO: " + ", ".join(skus_mix[:3]) + ("..." if len(skus_mix)>3 else "")
@@ -510,36 +576,230 @@ def motor_calculo_layout(df_activa, is_vertical, pal_v, conf):
                 s.update({"ocupado": True, "sku": p["sku"], "abc": p["abc"], "abc_xyz": p["abc_xyz"], "alt_p": p["alt_p"], "es_cilindro": p["es_cilindro"], "es_saldo": p["es_saldo"], "es_mixto": p["es_mixto"]})
                 u += 1
                 break
-
     demanda_total = int(df_activa["Cantidad_Pallets"].sum()) if not conf.get("consolidar_saldos", False) else len(pallets_a_ubicar)
     return {"modulos": m_v, "niveles": niv, "capacidad": len(alm), "demanda": demanda_total, "diferencia": len(alm) - demanda_total, "staging": sz, "oficinas": conf.get("oficinas", []), "modulos_list": m_l, "almacen": alm, "pilares_reales": pil_r, "pallets_ubicados_totales": u, "alt_nivel_viga": a_n_v, "l_modulo": l_mod, "t_marco": t_m, "pp_d": pp_d, "ap_w": ap_w, "viga_h": 0.12, "is_vertical": is_vertical, "forma_pilar": conf.get("forma_pilar", "Cuadrado / Rectangular"), "pilar_largo": p_l, "pilar_ancho": p_a}
 
+def estibar_un_vehiculo(pallets_disp, spec_veh, nombre_veh, id_unidad, permitir_remonte=True, permitir_giro=True, holgura_m=0.02):
+    l_veh, a_veh, h_veh, peso_max_veh = spec_veh["largo"], spec_veh["ancho"], spec_veh["alto"], spec_veh["peso_max"]
+    cam = {
+        "id_camion": id_unidad, "veh_nombre": nombre_veh, "corto": spec_veh.get("corto", nombre_veh),
+        "tipo": spec_veh.get("tipo", "Camión"), "l": l_veh, "a": a_veh, "h": h_veh, "p_max": peso_max_veh,
+        "peso_actual": 0.0, "vol_carga": 0.0, "items": [], "filas": [], "x_cursor": 0.0
+    }
+    restantes = []
+    pallets_ord = sorted(pallets_disp, key=lambda p: (1 if p.get("es_saldo") else 0, -p["peso"], -(p["largo"] * p["ancho"]), -p["alto"]))
+
+    for p in pallets_ord:
+        lp_raw, ap_raw, hp, peso = float(p["largo"]), float(p["ancho"]), float(p["alto"]), float(p["peso"])
+        orientaciones = [(lp_raw, ap_raw)]
+        if permitir_giro and abs(lp_raw - ap_raw) > 1e-4:
+            orientaciones.append((ap_raw, lp_raw))
+
+        if cam["peso_actual"] + peso > peso_max_veh + 1e-5 or not any((ox <= l_veh + 1e-5 and oy <= a_veh + 1e-5 and hp <= h_veh + 1e-5) for ox, oy in orientaciones):
+            restantes.append(p)
+            continue
+
+        ubicado = False
+        if permitir_remonte and p.get("apilable", True):
+            for base_item in cam["items"]:
+                if base_item["nivel_estiba"] == 1 and not base_item.get("tiene_remonte", False) and base_item.get("soporta_remonte", True):
+                    if base_item["z"] + base_item["dz"] + hp <= h_veh + 1e-5 and peso <= base_item["peso"] * 1.15:
+                        for ox, oy in orientaciones:
+                            if ox <= base_item["dx"] + 0.05 and oy <= base_item["dy"] + 0.05:
+                                base_item["tiene_remonte"] = True
+                                cx, cy = base_item["x"] + (base_item["dx"] - ox) / 2.0, base_item["y"] + (base_item["dy"] - oy) / 2.0
+                                cam["items"].append({**p, "x": cx, "y": cy, "z": base_item["dz"], "dx": ox, "dy": oy, "dz": hp, "nivel_estiba": 2, "fila_id": base_item["fila_id"], "tiene_remonte": True})
+                                cam["peso_actual"] += peso; cam["vol_carga"] += ox * oy * hp; ubicado = True; break
+                if ubicado: break
+
+        if not ubicado:
+            for idx_f, fila in enumerate(cam["filas"]):
+                for ox, oy in orientaciones:
+                    if ox <= fila["dx"] + 1e-5 and (fila["y_usado"] + oy) <= a_veh + 1e-5:
+                        cam["items"].append({**p, "x": fila["x"], "y": fila["y_usado"], "z": 0.0, "dx": ox, "dy": oy, "dz": hp, "nivel_estiba": 1, "fila_id": idx_f, "tiene_remonte": False, "soporta_remonte": (not p.get("es_saldo", False)) and p.get("apilable", True)})
+                        fila["y_usado"] += oy + holgura_m; cam["peso_actual"] += peso; cam["vol_carga"] += ox * oy * hp; ubicado = True; break
+                if ubicado: break
+
+        if not ubicado:
+            cand_ori = [(ox, oy) for ox, oy in orientaciones if cam["x_cursor"] + ox <= l_veh + 1e-5 and oy <= a_veh + 1e-5]
+            if cand_ori:
+                ox, oy = sorted(cand_ori, key=lambda d: (-(int((a_veh + 1e-5) // d[1])), d[0]))[0]
+                idx_f = len(cam["filas"])
+                cam["filas"].append({"x": cam["x_cursor"], "dx": ox, "y_usado": oy + holgura_m})
+                cam["items"].append({**p, "x": cam["x_cursor"], "y": 0.0, "z": 0.0, "dx": ox, "dy": oy, "dz": hp, "nivel_estiba": 1, "fila_id": idx_f, "tiene_remonte": False, "soporta_remonte": (not p.get("es_saldo", False)) and p.get("apilable", True)})
+                cam["x_cursor"] += ox + holgura_m; cam["peso_actual"] += peso; cam["vol_carga"] += ox * oy * hp; ubicado = True
+
+        if not ubicado:
+            restantes.append(p)
+
+    vol_veh, area_veh = l_veh * a_veh * h_veh, l_veh * a_veh
+    for idx_f in range(len(cam["filas"])):
+        its_n1 = [it for it in cam["items"] if it["nivel_estiba"] == 1 and it["fila_id"] == idx_f]
+        if its_n1:
+            shift_y = max(0.0, (a_veh - max(it["y"] + it["dy"] for it in its_n1)) / 2.0)
+            for it in cam["items"]:
+                if it["fila_id"] == idx_f: it["y"] += shift_y
+    peso_tot = cam["peso_actual"]
+    cog_x = sum((it["x"] + it["dx"]/2.0) * it["peso"] for it in cam["items"]) / peso_tot if peso_tot > 0 else l_veh / 2.0
+    cog_y = sum((it["y"] + it["dy"]/2.0) * it["peso"] for it in cam["items"]) / peso_tot if peso_tot > 0 else a_veh / 2.0
+    area_ocupada = sum(it["dx"] * it["dy"] for it in cam["items"] if it["nivel_estiba"] == 1)
+    cam["cog_x"], cam["cog_y"] = cog_x, cog_y
+    cam["pct_vol"] = min(100.0, (cam["vol_carga"] / vol_veh * 100.0)) if vol_veh > 0 else 0.0
+    cam["pct_piso"] = min(100.0, (area_ocupada / area_veh * 100.0)) if area_veh > 0 else 0.0
+    cam["pct_peso"] = min(100.0, (peso_tot / peso_max_veh * 100.0)) if peso_max_veh > 0 else 0.0
+    cam["estado_cog"] = "✅ Balanceado" if (0.18 * l_veh <= cog_x <= 0.75 * l_veh and abs(cog_y - a_veh/2.0) <= 0.22) else "⚠️ Revisar Distribución Ejes"
+    return cam, restantes
+
+def optimizar_flota_ia_mixta(lista_pallets, nombres_veh_permitidos, catalogo_flota, permitir_remonte=True, permitir_giro=True, holgura_m=0.02):
+    flota_resultado, no_ubicables = [], []
+    validos = []
+    for p in lista_pallets:
+        cabe = False
+        for vn in nombres_veh_permitidos:
+            sp = catalogo_flota[vn]
+            oris = [(p["largo"], p["ancho"]), (p["ancho"], p["largo"])] if permitir_giro else [(p["largo"], p["ancho"])]
+            if p["peso"] <= sp["peso_max"] and any(ox <= sp["largo"]+1e-5 and oy <= sp["ancho"]+1e-5 and p["alto"] <= sp["alto"]+1e-5 for ox, oy in oris):
+                cabe = True
+                break
+        if cabe: validos.append(p)
+        else: no_ubicables.append(p)
+
+    tiene_camion_ancho = any(catalogo_flota[vn]["ancho"] >= 2.42 for vn in nombres_veh_permitidos)
+    tiene_contenedor = any(catalogo_flota[vn]["ancho"] < 2.40 for vn in nombres_veh_permitidos)
+
+    def asignar_grupo(grupo_pallets, pool_veh, start_id):
+        pend = list(grupo_pallets)
+        asignados = []
+        seg = 0
+        while pend and seg < 1000:
+            seg += 1
+            candidatos = []
+            for vn in pool_veh:
+                sp = catalogo_flota[vn]
+                cam_sim, rest_sim = estibar_un_vehiculo(pend, sp, vn, start_id + len(asignados), permitir_remonte, permitir_giro, holgura_m)
+                n_carg = len(cam_sim["items"])
+                if n_carg > 0:
+                    vol_nom = sp["largo"] * sp["ancho"] * sp["alto"]
+                    efi_uso = max(cam_sim["pct_piso"], cam_sim["pct_peso"], cam_sim["pct_vol"]) / 100.0
+                    score_troncal = n_carg * (0.55 + 0.45 * efi_uso)
+                    candidatos.append((vn, sp, cam_sim, rest_sim, vol_nom, score_troncal))
+            if not candidatos:
+                no_ubicables.extend(pend)
+                break
+            absorben_todo = [c for c in candidatos if len(c[3]) == 0]
+            if absorben_todo:
+                mejor = min(absorben_todo, key=lambda c: (round(c[4], 2), c[1]["peso_max"]))
+            else:
+                mejor = max(candidatos, key=lambda c: (round(c[5], 3), c[2]["peso_actual"]))
+            asignados.append(mejor[2])
+            pend = mejor[3]
+        return asignados
+
+    if tiene_camion_ancho and tiene_contenedor:
+        # Enruta automáticamente pallets anchos (>1.15m en ambos lados, ej: 1.2x1.2m) a Ramplas/Camiones de 2.45m+ donde caben 2 en paralelo sin perder el 48% de ancho de un contenedor marítimo
+        pallets_anchos = [p for p in validos if min(p["largo"], p["ancho"]) > 1.15]
+        pallets_estandar = [p for p in validos if min(p["largo"], p["ancho"]) <= 1.15]
+        veh_anchos = [vn for vn in nombres_veh_permitidos if catalogo_flota[vn]["ancho"] >= 2.42]
+        veh_cont = [vn for vn in nombres_veh_permitidos if catalogo_flota[vn]["ancho"] < 2.42]
+        res_a = asignar_grupo(pallets_anchos, veh_anchos, 1) if pallets_anchos else []
+        res_b = asignar_grupo(pallets_estandar, veh_cont if veh_cont else nombres_veh_permitidos, len(res_a) + 1) if pallets_estandar else []
+        flota_resultado = res_a + res_b
+    else:
+        flota_resultado = asignar_grupo(validos, nombres_veh_permitidos, 1)
+
+    flota_resultado.sort(key=lambda c: (ORDEN_PRIORIDAD_FLOTA.index(c["corto"]) if c["corto"] in ORDEN_PRIORIDAD_FLOTA else 99, -len(c["items"])))
+    for idx_n, cam in enumerate(flota_resultado, 1):
+        cam["id_camion"] = idx_n
+    return flota_resultado, no_ubicables
+
+def renderizar_camion_2d(cam):
+    l_veh, a_veh = cam["l"], cam["a"]
+    fig = go.Figure()
+    fig.add_shape(type="rect", x0=0, y0=0, x1=l_veh, y1=a_veh, fillcolor="#f8fafc", line=dict(color="#0f172a", width=3))
+    fig.add_shape(type="rect", x0=-0.6, y0=0.15, x1=0, y1=a_veh-0.15, fillcolor="#0284c7", line=dict(color="#0369a1", width=2))
+    fig.add_annotation(x=-0.3, y=a_veh/2, text="<b>FRENTE</b>", textangle=-90, showarrow=False, font=dict(color="white", size=9))
+    paleta = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899", "#06b6d4", "#eab308"]
+    skus_unicos = sorted(list(set(it["sku"] for it in cam["items"])))
+    mapa_col = {s: paleta[i % len(paleta)] for i, s in enumerate(skus_unicos)}
+    hx, hy, htxt = [], [], []
+    for idx_it, it in enumerate(cam["items"], 1):
+        if it["nivel_estiba"] == 1:
+            tiene_r = it.get("tiene_remonte", False)
+            borde = "#7c3aed" if tiene_r else "#1e293b"
+            fig.add_shape(type="rect", x0=it["x"], y0=it["y"], x1=it["x"]+it["dx"], y1=it["y"]+it["dy"], fillcolor=mapa_col[it["sku"]], opacity=0.88, line=dict(color=borde, width=2.5 if tiene_r else 1))
+            lbl = f"<b>{it['sku']}</b>" + ("<br>⏫x2" if tiene_r else "")
+            fig.add_annotation(x=it["x"]+it["dx"]/2, y=it["y"]+it["dy"]/2, text=lbl, showarrow=False, font=dict(color="white", size=9))
+        hx.append(it["x"]+it["dx"]/2); hy.append(it["y"]+it["dy"]/2)
+        htxt.append(f"Orden #{idx_it} | SKU: {it['sku']} (Niv {it['nivel_estiba']})<br>Peso: {it['peso']:,.0f} kg | Alto: {it['dz']:.2f}m")
+    fig.add_trace(go.Scatter(x=hx, y=hy, mode="markers", marker=dict(size=14, opacity=0), text=htxt, hoverinfo="text", showlegend=False))
+    fig.add_trace(go.Scatter(x=[cam["cog_x"]], y=[cam["cog_y"]], mode="markers+text", marker=dict(size=13, color="#dc2626", symbol="x"), text=["<b>CoG</b>"], textposition="top center", name="Centro Gravedad"))
+    fig.update_layout(title=f"Plano de Estiba en Piso (2D) — Unidad #{cam['id_camion']:02d} [{cam['corto']}] ({l_veh}m x {a_veh}m)", xaxis=dict(title="Largo Útil (m)", range=[-0.9, l_veh + 0.5], zeroline=False), yaxis=dict(title="Ancho (m)", range=[-0.3, a_veh + 0.4], scaleanchor="x", scaleratio=1, zeroline=False), height=320, margin=dict(l=20, r=20, t=40, b=20), plot_bgcolor="#ffffff", showlegend=False)
+    return fig
+
+def renderizar_camion_3d(cam):
+    l_veh, a_veh, h_veh, tipo_veh = cam["l"], cam["a"], cam["h"], cam.get("tipo", "Camión")
+    fig = go.Figure()
+    m_chasis = MallaAgrupada("#334155", "Chasis / Piso", 0.95)
+    m_chasis.agregar_cubo(0, 0, -0.14, l_veh, a_veh, 0.14, f"Plataforma: {l_veh}m x {a_veh}m")
+    fig.add_trace(m_chasis.obtener_trazo())
+    if tipo_veh != "Contenedor":
+        m_cab = MallaAgrupada("#0284c7", "Cabina Tracto", 0.85)
+        l_cab = min(2.0, l_veh * 0.25)
+        m_cab.agregar_cubo(-l_cab - 0.12, 0.05, -0.14, l_cab, a_veh - 0.10, min(2.3, h_veh * 0.88), "Frente / Cabina")
+        fig.add_trace(m_cab.obtener_trazo())
+    bx = [0, l_veh, l_veh, 0, 0, None, 0, l_veh, l_veh, 0, 0, None, 0, 0, None, l_veh, l_veh, None, l_veh, l_veh, None, 0, 0]
+    by = [0, 0, a_veh, a_veh, 0, None, 0, 0, a_veh, a_veh, 0, None, 0, 0, None, 0, 0, None, a_veh, a_veh, None, a_veh, a_veh]
+    bz = [0, 0, 0, 0, 0, None, h_veh, h_veh, h_veh, h_veh, h_veh, None, 0, h_veh, None, 0, h_veh, None, 0, h_veh, None, 0, h_veh]
+    fig.add_trace(go.Scatter3d(x=bx, y=by, z=bz, mode="lines", line=dict(color="#0f172a", width=4), name="Límite Caja Útil", hoverinfo="skip"))
+    m_madera = MallaAgrupada("#b88252", "Pallet Madera", 1.0)
+    paleta = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899", "#06b6d4", "#eab308"]
+    skus_unicos = sorted(list(set(it["sku"] for it in cam["items"])))
+    capas_sku = {sku: MallaAgrupada(paleta[i % len(paleta)], f"SKU {sku}", 0.95) for i, sku in enumerate(skus_unicos)}
+    for idx_it, it in enumerate(cam["items"], 1):
+        x0, y0, z0, dx, dy, dz = it["x"], it["y"], it["z"], it["dx"], it["dy"], it["dz"]
+        h_mad = min(0.12, dz * 0.2)
+        h_car = max(0.10, dz - h_mad)
+        txt = f"<b>Orden #{idx_it} | SKU: {it['sku']}</b><br>Nivel: {it['nivel_estiba']}<br>Dim: {dx:.2f}x{dy:.2f}x{dz:.2f}m<br>Peso: {it['peso']:,.1f} kg"
+        m_madera.agregar_cubo(x0 + 0.01, y0 + 0.01, z0, dx - 0.02, dy - 0.02, h_mad)
+        if it.get("es_cilindro", False): capas_sku[it["sku"]].agregar_cilindro(x0 + dx/2.0, y0 + dy/2.0, z0 + h_mad, max(0.1, min(dx, dy)/2.0 - 0.03), h_car, txt)
+        else: capas_sku[it["sku"]].agregar_cubo(x0 + 0.02, y0 + 0.02, z0 + h_mad, dx - 0.04, dy - 0.04, h_car, txt)
+    if m_madera.obtener_trazo(): fig.add_trace(m_madera.obtener_trazo())
+    for c_s in capas_sku.values():
+        if c_s.obtener_trazo(): fig.add_trace(c_s.obtener_trazo())
+    fig.add_trace(go.Scatter3d(x=[cam["cog_x"]], y=[cam["cog_y"]], z=[h_veh + 0.25], mode="markers+text", marker=dict(size=7, color="#dc2626", symbol="diamond"), text=["⚖️ CoG"], textposition="top center", name="Centro Gravedad"))
+    fig.update_layout(title=dict(text=f"<b>🧊 Gemelo 3D — Unidad #{cam['id_camion']:02d} [{cam['corto']}] ({len(cam['items'])} Pallets | {cam['peso_actual']:,.0f} kg)</b>", x=0.5, font=dict(size=14)), scene=dict(xaxis=dict(title="Largo X (m)", backgroundcolor="#f8fafc"), yaxis=dict(title="Ancho Y (m)", backgroundcolor="#f8fafc"), zaxis=dict(title="Alto Z (m)", range=[-0.3, h_veh + 0.6], backgroundcolor="#f8fafc"), aspectmode="data", camera=dict(eye=dict(x=-1.45, y=-1.55, z=1.05))), height=520, margin=dict(l=0, r=0, t=42, b=0), showlegend=True)
+    return fig
+
 # ============================================================
-# 5. PÁGINAS Y NAVEGACIÓN
+# 4. PÁGINAS Y NAVEGACIÓN
 # ============================================================
 def cambiar_menu(pagina):
     st.session_state.menu_seleccion = pagina
 
 def mostrar_portada():
     st.markdown(color_styles, unsafe_allow_html=True)
-    st.markdown("""<div class="hero-container-color"><div class="hero-title-color">WMS Analytics Hub</div><div class="hero-subtitle-color">Plataforma integral de ingeniería logística para la optimización de almacenamiento, cubicación geométrica y diseño avanzado de layout de bodegas.</div></div>""", unsafe_allow_html=True)
-    st.markdown("<h3 style='color:#0f172a; font-weight:800; margin-bottom: 20px;'>MÓDULOS DE CONTROL</h3>", unsafe_allow_html=True)
+    st.markdown("""<div class="hero-container-color"><div class="hero-title-color">WMS & TMS Analytics Hub</div><div class="hero-subtitle-color">Plataforma integral de ingeniería logística para cubicación unitaria, diseño 3D de bodegas, gestión de flujos y optimización inteligente de flota mixta.</div></div>""", unsafe_allow_html=True)
+    st.markdown("<h3 style='color:#0f172a; font-weight:800; margin-bottom: 16px;'>MÓDULOS DE CONTROL OPERATIVO</h3>", unsafe_allow_html=True)
     c1, c2, c3 = st.columns(3)
     with c1:
-        st.markdown("""<div class="color-card"><div><div class="card-icon-header"><span class="card-icon">📦</span><span class="card-tag-color tag-blue">DISPONIBLE</span></div><div class="color-card-title">Cubicadora de Pallets</div><p class="color-card-desc">Cálculo algorítmico de volumen, estiba optimizada de productos y previsualización 2D/3D con filtros ABC.</p></div></div>""", unsafe_allow_html=True)
+        st.markdown("""<div class="color-card"><div><div class="card-icon-header"><span class="card-icon">📦</span><span class="card-tag-color tag-blue">WMS CORE</span></div><div class="color-card-title">Cubicadora de Pallets</div><p class="color-card-desc">Cálculo algorítmico de estiba en pallet, validación de sobrepeso y planos 2D/3D por SKU.</p></div></div>""", unsafe_allow_html=True)
         st.button("⚙️ Abrir Cubicadora", key="btn_cub", type="primary", use_container_width=True, on_click=cambiar_menu, args=("📦 Cubicadora WMS",))
     with c2:
-        st.markdown("""<div class="color-card color-card-green"><div><div class="card-icon-header"><span class="card-icon">🏗️</span><span class="card-tag-color tag-green">DISPONIBLE</span></div><div class="color-card-title">Layout de Bodega</div><p class="color-card-desc">Diseñador espacial de CD, optimización IA, Gemelo Digital 3D y Exportador de posiciones WMS.</p></div></div>""", unsafe_allow_html=True)
+        st.markdown("""<div class="color-card color-card-green"><div><div class="card-icon-header"><span class="card-icon">🏗️</span><span class="card-tag-color tag-green">DIGITAL TWIN</span></div><div class="color-card-title">Layout de Bodega</div><p class="color-card-desc">Diseñador espacial de CD, propuesta IA, consolidación de saldos y Gemelo Digital 3D WebGL.</p></div></div>""", unsafe_allow_html=True)
         st.button("⚙️ Abrir Diseñador Layout", key="btn_lay", type="primary", use_container_width=True, on_click=cambiar_menu, args=("🏗️ Layout de Bodega",))
     with c3:
-        st.markdown("""<div class="color-card color-card-purple"><div><div class="card-icon-header"><span class="card-icon">📊</span><span class="card-tag-color tag-purple">DISPONIBLE</span></div><div class="color-card-title">Analytics & Reportería</div><p class="color-card-desc">Dashboard de indicadores clave (KPIs), volumetría total, ocupación física y análisis gerencial.</p></div></div>""", unsafe_allow_html=True)
-        st.button("📊 Abrir Dashboard Analytics", key="btn_an", type="primary", use_container_width=True, on_click=cambiar_menu, args=("📊 Analytics & Reportería",))
-    c4, c5 = st.columns(2)
+        st.markdown("""<div class="color-card color-card-cyan"><div><div class="card-icon-header"><span class="card-icon">🚛</span><span class="card-tag-color tag-cyan">TMS IA MIXTO</span></div><div class="color-card-title">Cubicador de Transporte</div><p class="color-card-desc">Propuesta inteligente de flota mixta exacta (40H, 20H, Ramplas, Camiones), remonte 3D y Packing List.</p></div></div>""", unsafe_allow_html=True)
+        st.button("🚛 Abrir Cubicador Transporte", key="btn_tms", type="primary", use_container_width=True, on_click=cambiar_menu, args=("🚛 Cubicador Transporte",))
+
+    c4, c5, c6 = st.columns(3)
     with c4:
-        st.markdown("""<div class="color-card color-card-amber"><div><div class="card-icon-header"><span class="card-icon">📥</span><span class="card-tag-color tag-amber" style="background:#fef3c7; color:#b45309;">NUEVO</span></div><div class="color-card-title">Entrada de Mercadería</div><p class="color-card-desc">Registro de ASN, paletizado inteligente en andén y sugerencias de Put-Away en el Layout.</p></div></div>""", unsafe_allow_html=True)
-        st.button("📥 Abrir Inbound", key="btn_in", type="primary", use_container_width=True, on_click=cambiar_menu, args=("📥 Entrada Mercadería",))
+        st.markdown("""<div class="color-card color-card-purple"><div><div class="card-icon-header"><span class="card-icon">📊</span><span class="card-tag-color tag-purple">EJECUTIVO</span></div><div class="color-card-title">Analytics & Reportería</div><p class="color-card-desc">Dashboard gerencial de KPIs, ahorro de posiciones, volumetría y matriz de riesgo.</p></div></div>""", unsafe_allow_html=True)
+        st.button("📊 Abrir Dashboard Analytics", key="btn_an", type="primary", use_container_width=True, on_click=cambiar_menu, args=("📊 Analytics & Reportería",))
     with c5:
-        st.markdown("""<div class="color-card color-card-rose"><div><div class="card-icon-header"><span class="card-icon">📤</span><span class="card-tag-color tag-rose" style="background:#ffe4e6; color:#e11d48;">NUEVO</span></div><div class="color-card-title">Salida de Mercadería</div><p class="color-card-desc">Olas de picking, trazado de rutas cortas y simulación de despacho hacia andenes de salida.</p></div></div>""", unsafe_allow_html=True)
+        st.markdown("""<div class="color-card color-card-amber"><div><div class="card-icon-header"><span class="card-icon">📥</span><span class="card-tag-color" style="background:#fef3c7; color:#b45309;">OPERACIÓN</span></div><div class="color-card-title">Entrada de Mercadería</div><p class="color-card-desc">Registro de ASN en andén, detección de Cross-Docking y sugerencia inteligente de Put-Away.</p></div></div>""", unsafe_allow_html=True)
+        st.button("📥 Abrir Inbound", key="btn_in", type="primary", use_container_width=True, on_click=cambiar_menu, args=("📥 Entrada Mercadería",))
+    with c6:
+        st.markdown("""<div class="color-card color-card-rose"><div><div class="card-icon-header"><span class="card-icon">📤</span><span class="card-tag-color" style="background:#ffe4e6; color:#e11d48;">DESPACHO</span></div><div class="color-card-title">Salida de Mercadería</div><p class="color-card-desc">Olas de picking conectadas directamente con la planificación de camiones en Transporte.</p></div></div>""", unsafe_allow_html=True)
         st.button("📤 Abrir Outbound", key="btn_out", type="primary", use_container_width=True, on_click=cambiar_menu, args=("📤 Salida Mercadería",))
 
 def mostrar_cubicadora():
@@ -547,34 +807,33 @@ def mostrar_cubicadora():
     st.title("📦 Cubicadora de Palletización Masiva")
     archivo_subido = st.file_uploader("📂 Sube tu archivo Excel con la base de datos", type=["xlsx"])
     if archivo_subido is not None:
+        xls = pd.ExcelFile(archivo_subido)
+        hoja_def = "Data Equipo 7" if "Data Equipo 7" in xls.sheet_names else xls.sheet_names[0]
+        hoja_sel = st.selectbox("📑 Pestaña del Excel a procesar:", xls.sheet_names, index=xls.sheet_names.index(hoja_def)) if len(xls.sheet_names) > 1 else hoja_def
         with st.spinner("Procesando base de datos..."):
-            try: df_original = pd.read_excel(archivo_subido, sheet_name="Data Equipo 7")
-            except: df_original = pd.read_excel(archivo_subido, sheet_name=0)
-            df_res, MAPA = procesar_datos(df_original.dropna(how="all").reset_index(drop=True))
+            df_original = pd.read_excel(xls, sheet_name=hoja_sel).dropna(how="all").reset_index(drop=True)
+            df_res, MAPA = procesar_datos(df_original)
             st.session_state.df_original, st.session_state.df_resultados, st.session_state.mapa_columnas = df_original, df_res, MAPA
 
     if st.session_state.df_resultados is not None:
         df_f = st.session_state.df_resultados.copy()
         MAPA = st.session_state.mapa_columnas
-        
-        # FILTRO GLOBAL DE BODEGA
-        if getattr(st.session_state, 'bodegas_sel', []):
+        if getattr(st.session_state, 'bodegas_sel', []) and MAPA.get('bodega') in df_f.columns:
             df_f = df_f[df_f[MAPA['bodega']].isin(st.session_state.bodegas_sel)]
-            
+
         col_m1, col_m2, col_m3, col_m4 = st.columns(4)
-        with col_m1: 
-            modo = st.radio("⚙️ Modo de cálculo:", ["EXCEL", "OPTIMO"])
+        with col_m1: modo = st.radio("⚙️ Modo de cálculo:", ["EXCEL", "OPTIMO"])
         with col_m2:
-            if MAPA.get('abc'):
+            if MAPA.get('abc') and MAPA['abc'] in df_f.columns:
                 opc_abc = sorted([str(x) for x in df_f[MAPA['abc']].unique() if str(x) != 'nan'])
                 if opc_abc: df_f = df_f[df_f[MAPA['abc']].isin(st.multiselect("🔍 Filtro ABC:", opc_abc, default=opc_abc))]
         with col_m3:
-            if MAPA.get('xyz'):
+            if MAPA.get('xyz') and MAPA['xyz'] in df_f.columns:
                 opc_xyz = sorted([str(x) for x in df_f[MAPA['xyz']].unique() if str(x) != 'nan'])
                 if opc_xyz: df_f = df_f[df_f[MAPA['xyz']].isin(st.multiselect("🔍 Filtro XYZ:", opc_xyz, default=opc_xyz))]
         with col_m4:
             if MAPA.get('bodega') and MAPA['bodega'] in df_f.columns:
-                opc_bod_cub = sorted([str(x) for x in df_f[MAPA['bodega']].unique() if pd.notna(x) and str(x) != 'nan' and str(x) != 'N/D'])
+                opc_bod_cub = sorted([str(x) for x in df_f[MAPA['bodega']].unique() if pd.notna(x) and str(x) not in ('nan', 'N/D')])
                 if opc_bod_cub:
                     bod_def = [b for b in st.session_state.get("bodegas_sel", opc_bod_cub) if b in opc_bod_cub] or opc_bod_cub
                     bod_cub_sel = st.multiselect("🏭 Filtro Bodega:", opc_bod_cub, default=bod_def, key="ms_bodega_cub_page")
@@ -600,141 +859,97 @@ def mostrar_cubicadora():
         elif opcion_vis == "Ver TODOS": skus_a_procesar = lista_skus_all
 
         st.session_state.skus_activos = skus_a_procesar
-        st.markdown("<br>", unsafe_allow_html=True)
         mostrar_graf = st.toggle("🖼️ Mostrar Planos 2D / 3D", value=True)
 
-        if st.session_state.skus_activos: df_kpi = df_f[df_f[MAPA['sku']].astype(str).str.upper().isin(st.session_state.skus_activos)]
-        else: df_kpi = df_f
-
+        df_kpi = df_f[df_f[MAPA['sku']].astype(str).str.upper().isin(st.session_state.skus_activos)] if st.session_state.skus_activos else df_f
         escenario_stock = st.session_state.get("tipo_stock", "Stock Promedio")
         key_stock_eval = "stock_maximo" if escenario_stock == "Stock Máximo" else "stock_promedio"
         col_stock_val = MAPA.get(key_stock_eval, MAPA.get("stock", df_kpi.columns[0]))
         if col_stock_val not in df_kpi.columns: col_stock_val = MAPA.get("stock", df_kpi.columns[0])
 
+        metricas_kpi = [calcular_metricas_dinamicas(row, MAPA, modo) for _, row in df_kpi.iterrows()]
         tot_sku_kpi = len(df_kpi)
         con_stock_kpi = int((pd.to_numeric(df_kpi[col_stock_val], errors="coerce").fillna(0) > 0).sum())
-        tot_pallets_kpi = sum([calcular_metricas_dinamicas(row, MAPA, modo)["Pallets"] for _, row in df_kpi.iterrows()])
-        alertas_activas_kpi = sum(1 for _, row in df_kpi.iterrows() if "EXCEL" in calcular_metricas_dinamicas(row, MAPA, modo)["Estado"] or "PELIGRO" in calcular_metricas_dinamicas(row, MAPA, modo)["Estado"] or "REVISAR" in calcular_metricas_dinamicas(row, MAPA, modo)["Estado"])
+        tot_pallets_kpi = sum(m["Pallets"] for m in metricas_kpi)
+        alertas_activas_kpi = sum(1 for m in metricas_kpi if any(k in m["Estado"] for k in ("EXCEL", "PELIGRO", "REVISAR")))
 
         modo_txt = "MODO EXCEL (VALORES MANUALES)" if modo == "EXCEL" else "MODO OPTIMIZADO (MÁXIMA FÍSICA)"
         color_modo = "#3b82f6" if modo == "EXCEL" else "#f59e0b"
-        st.markdown(f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif; background: #0f172a; border-radius: 12px 12px 0 0; padding: 18px 25px; display: flex; justify-content: space-between; align-items: center; margin-top: 15px;">
-            <div><h3 style="color: #ffffff; margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.5px;">WMS Analytics: Dashboard Paletizado</h3><p style="color: #94a3b8; margin: 3px 0 0 0; font-size: 12px;">Estado: <b style="color:{color_modo};">{modo_txt}</b></p></div>
-            <div><span style="background: {color_modo}; color: white; padding: 6px 14px; border-radius: 20px; font-size: 11px; font-weight: 800; letter-spacing: 0.5px;">{modo}</span></div>
-        </div>
-        """, unsafe_allow_html=True)
+        st.markdown(f"""<div style="font-family:'Segoe UI',system-ui,sans-serif;background:#0f172a;border-radius:12px 12px 0 0;padding:18px 25px;display:flex;justify-content:space-between;align-items:center;margin-top:15px;"><div><h3 style="color:#ffffff;margin:0;font-size:20px;font-weight:800;">WMS Analytics: Dashboard Paletizado</h3><p style="color:#94a3b8;margin:3px 0 0 0;font-size:12px;">Estado: <b style="color:{color_modo};">{modo_txt}</b></p></div><div><span style="background:{color_modo};color:white;padding:6px 14px;border-radius:20px;font-size:11px;font-weight:800;">{modo}</span></div></div>""", unsafe_allow_html=True)
 
         k1, k2, k3, k4, k5 = st.columns(5)
-        with k1: st.markdown(f"<div style='background:#ffffff;border:1px solid #e2e8f0;border-left:4px solid #3b82f6;border-radius:0 0 0 8px;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#64748b;letter-spacing:0.5px;margin-bottom:4px;'>TOTAL SKU (FILTRADO)</div><div style='font-size:22px;font-weight:800;color:#0f172a;'>{tot_sku_kpi:,}</div></div>", unsafe_allow_html=True)
-        with k2: st.markdown(f"<div style='background:#ffffff;border:1px solid #e2e8f0;border-left:4px solid #10b981;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#64748b;letter-spacing:0.5px;margin-bottom:4px;'>SKUs CON {escenario_stock.upper()}</div><div style='font-size:22px;font-weight:800;color:#0f172a;'>{con_stock_kpi:,}</div></div>", unsafe_allow_html=True)
-        with k3: st.markdown(f"<div style='background:#f5f3ff;border:1px solid #ddd6fe;border-left:4px solid #6366f1;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#4338ca;letter-spacing:0.5px;margin-bottom:4px;'>PALLETS REQ.</div><div style='font-size:22px;font-weight:800;color:#4f46e5;'>{tot_pallets_kpi:,}</div></div>", unsafe_allow_html=True)
-        with k4: st.markdown(f"<div style='background:#f5f3ff;border:1px solid #ddd6fe;border-left:4px solid #8b5cf6;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#5b21b6;letter-spacing:0.5px;margin-bottom:4px;'>POSICIONES</div><div style='font-size:22px;font-weight:800;color:#7c3aed;'>{tot_pallets_kpi:,}</div></div>", unsafe_allow_html=True)
-        with k5: st.markdown(f"<div style='background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #ef4444;border-radius:0 0 8px 0;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#991b1b;letter-spacing:0.5px;margin-bottom:4px;'>ALERTAS ACTIVAS</div><div style='font-size:22px;font-weight:800;color:{'#dc2626' if alertas_activas_kpi > 0 else '#10b981'};'>{alertas_activas_kpi:,}</div></div>", unsafe_allow_html=True)
+        k1.markdown(f"<div style='background:#fff;border:1px solid #e2e8f0;border-left:4px solid #3b82f6;border-radius:0 0 0 8px;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#64748b;'>TOTAL SKU</div><div style='font-size:22px;font-weight:800;color:#0f172a;'>{tot_sku_kpi:,}</div></div>", unsafe_allow_html=True)
+        k2.markdown(f"<div style='background:#fff;border:1px solid #e2e8f0;border-left:4px solid #10b981;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#64748b;'>SKUs CON {escenario_stock.upper()}</div><div style='font-size:22px;font-weight:800;color:#0f172a;'>{con_stock_kpi:,}</div></div>", unsafe_allow_html=True)
+        k3.markdown(f"<div style='background:#f5f3ff;border:1px solid #ddd6fe;border-left:4px solid #6366f1;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#4338ca;'>PALLETS REQ.</div><div style='font-size:22px;font-weight:800;color:#4f46e5;'>{tot_pallets_kpi:,}</div></div>", unsafe_allow_html=True)
+        k4.markdown(f"<div style='background:#f5f3ff;border:1px solid #ddd6fe;border-left:4px solid #8b5cf6;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#5b21b6;'>POSICIONES</div><div style='font-size:22px;font-weight:800;color:#7c3aed;'>{tot_pallets_kpi:,}</div></div>", unsafe_allow_html=True)
+        k5.markdown(f"<div style='background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #ef4444;border-radius:0 0 8px 0;padding:14px 16px;margin-bottom:20px;'><div style='font-size:10px;font-weight:800;color:#991b1b;'>ALERTAS ACTIVAS</div><div style='font-size:22px;font-weight:800;color:{'#dc2626' if alertas_activas_kpi > 0 else '#10b981'};'>{alertas_activas_kpi:,}</div></div>", unsafe_allow_html=True)
 
-        st.markdown("---")
         tab_buscar, tab_descargar, tab_alertas, tab_datos = st.tabs(["🔍 Resultados Detallados", "📥 Descargar Reporte", "🚨 Ver Alertas", "📊 Base de Datos"])
-
         with tab_buscar:
-            if not st.session_state.skus_activos: st.markdown("<div style='text-align:center; padding: 30px; color:#64748b;'><h4>No hay SKUs seleccionados.</h4></div>", unsafe_allow_html=True)
+            if not st.session_state.skus_activos:
+                st.markdown("<div style='text-align:center; padding: 30px; color:#64748b;'><h4>No hay SKUs seleccionados.</h4></div>", unsafe_allow_html=True)
             else:
-                for sku in st.session_state.skus_activos:
+                for sku in st.session_state.skus_activos[:50]:
                     filtro = df_kpi[df_kpi[MAPA["sku"]].astype(str).str.upper() == sku]
                     if not filtro.empty:
                         fila = filtro.iloc[0]
                         m = calcular_metricas_dinamicas(fila, MAPA, modo)
-                        formato = fila.get(MAPA.get('formato', 'Formato'), 'N/D')
-                        fam = fila.get(MAPA.get('familia', 'Familia'), 'N/D')
-                        bodega = fila.get(MAPA.get('bodega', 'Bodega'), 'N/D')
+                        formato = fila.get(MAPA.get('formato', 'Formato'), 'N/D') or 'N/D'
+                        fam = fila.get(MAPA.get('familia', 'Familia'), 'N/D') or 'N/D'
+                        bodega = fila.get(MAPA.get('bodega', 'Bodega'), 'N/D') or 'N/D'
                         rank = fila.get(MAPA.get('ranking', 'Ranking'), 'N/D')
-                        abc_xyz = fila.get(MAPA.get('abc_xyz', 'Matriz_ABC_XYZ'), 'N/D')
-                        if pd.isna(formato): formato = 'N/D'
-                        if pd.isna(fam): fam = 'N/D'
-                        if pd.isna(bodega): bodega = 'N/D'
-                        if pd.isna(rank): rank = 'N/D'
-                        if pd.isna(abc_xyz): abc_xyz = 'N/D'
-                        
+                        abc_xyz = fila.get(MAPA.get('abc_xyz', 'Matriz_ABC_XYZ'), 'N/D') or 'N/D'
                         cap, cap_excel, cap_optima, pallets, peso_est, efi_vol, ult_unids, ult_pct, estado = m['Capacidad_Usada'], m['Cap_Excel'], m['Cap_Optima'], m['Pallets'], m['Peso_Pallet'], m['Eficiencia_Volumen'], m['Unidades_Ultimo'], m['Ocupacion_Ultimo'], m['Estado']
                         color_estado = "#ef4444" if "PELIGRO" in estado or "EXCEL" in estado else "#f59e0b" if "REVISAR" in estado else "#10b981"
                         bg_estado = "#fef2f2" if "PELIGRO" in estado or "EXCEL" in estado else "#fffbeb" if "REVISAR" in estado else "#ecfdf5"
                         border_estado = "#fecaca" if "PELIGRO" in estado or "EXCEL" in estado else "#fde68a" if "REVISAR" in estado else "#a7f3d0"
 
-                        html_header = clean_html(f"""<div style="font-family: 'Segoe UI', system-ui, sans-serif; width: 100%; background: #ffffff; border: 1px solid #e2e8f0; border-bottom:none; border-radius: 12px 12px 0 0; box-shadow: 0 10px 25px rgba(0,0,0,0.05); overflow: hidden; box-sizing: border-box;">
-<div style="background: #0f172a; padding: 20px 25px; display: flex; justify-content: space-between; align-items: center; border-bottom: 4px solid {color_estado};">
-<div><div style="color: #94a3b8; font-size: 11px; font-weight: 800; letter-spacing: 1px;">ANÁLISIS DE ESTIBA</div><div style="color: #ffffff; font-size: 26px; font-weight: 900; margin: 4px 0;">{sku}</div><div style="color: #cbd5e1; font-size: 13px;">Formato: <span style="color: #fff; font-weight:600;">{formato}</span> &nbsp;|&nbsp; Familia: <span style="color: #fff; font-weight:600;">{fam}</span> &nbsp;|&nbsp; Bodega: <span style="color: #38bdf8; font-weight:700;">{bodega}</span></div></div>
-<div style="background: {bg_estado}; border: 1px solid {border_estado}; padding: 10px 18px; border-radius: 6px; text-align: right;"><div style="color: {color_estado}; font-size: 10px; font-weight: 900;">DIAGNÓSTICO</div><div style="color: {color_estado}; font-size: 15px; font-weight: 900;">{estado}</div></div>
-</div>
-<div style="padding: 20px 25px 5px 25px;">
-<div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 15px; margin-bottom: 15px;">
-<div class="kpi-box"><div class="kpi-title">{escenario_stock}</div><div class="kpi-value">{fmt(m['Stock'], 1)}</div></div>
-<div class="kpi-box" style="background:#f0f9ff; border:1px solid #bae6fd;"><div class="kpi-title">Unid. Pallet</div><div class="kpi-value" style="color:#0284c7;">{fmt(cap, 0)}</div></div>
-<div class="kpi-box" style="background:#f0f9ff; border:1px solid #bae6fd;"><div class="kpi-title">Pallets Req.</div><div class="kpi-value" style="color:#0284c7;">{pallets}</div></div>
-<div class="kpi-box {'kpi-box-danger' if es_numero(peso_est) and peso_est > MAX_PESO_PALLET else ''}"><div class="kpi-title">Peso (Kg)</div><div class="kpi-value {'kpi-value-danger' if es_numero(peso_est) and peso_est > MAX_PESO_PALLET else ''}">{fmt(peso_est, 1)}</div></div>
-<div class="kpi-box"><div class="kpi-title">Volumen %</div><div class="kpi-value">{fmt(efi_vol, 1)}%</div></div>
-</div>
-</div>
-</div>""")
-                        html_datos_base = clean_html(f"""<div style="background: #f8fafc; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 0 12px; padding: 20px; font-family: system-ui; height: 100%; box-sizing: border-box;">
-<h4 style="margin:0 0 10px 0; font-size:13px; color:#334155; border-bottom:2px solid #e2e8f0; padding-bottom:5px;">📋 Datos Base</h4>
-<div style="display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; font-size: 12px; color: #475569;"><span style="font-weight:600;">Largo:</span><span>{fmt(a_float(valor_col(fila, 'largo', MAPA)),1)} cm</span><span style="font-weight:600;">Ancho:</span><span>{fmt(a_float(valor_col(fila, 'ancho', MAPA)),1)} cm</span><span style="font-weight:600;">Alto:</span><span>{fmt(a_float(valor_col(fila, 'alto', MAPA)),1)} cm</span><span style="font-weight:600;">Peso:</span><span>{fmt(a_float(valor_col(fila, 'peso', MAPA)),2)} kg</span></div>
-<h4 style="margin:16px 0 8px 0; font-size:13px; color:#334155; border-bottom:2px solid #e2e8f0; padding-bottom:5px;">🏷️ Perfil Logístico</h4>
-<div style="display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; font-size: 12px; color: #475569;"><span style="font-weight:600;">Ranking:</span><span>#{fmt(rank,0) if es_numero(rank) else rank}</span><span style="font-weight:600;">Matriz ABC-XYZ:</span><span style="font-weight:bold; color:#0284c7;">{abc_xyz}</span><span style="font-weight:600;">Zonificación:</span><span style="font-weight:bold; color:#0f766e;">{bodega}</span></div>
-<h4 style="margin:16px 0 8px 0; font-size:13px; color:#334155; border-bottom:2px solid #e2e8f0; padding-bottom:5px;">⚙️ Resultados</h4>
-<div style="display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; font-size: 12px; color: #475569;"><span style="color:#ef4444; font-weight:bold;">Excel (Manual):</span><span style="color:#ef4444; font-weight:bold;">{fmt(cap_excel,0)} u</span><span style="color:#10b981; font-weight:bold;">Óptimo Física:</span><span style="color:#10b981; font-weight:bold;">{fmt(cap_optima,0)} u</span><span style="font-weight:600;">Últ. Pallet:</span><span>{fmt(ult_pct,1)}% ({fmt(ult_unids,1)}u)</span></div>
-</div>""")
+                        html_header = clean_html(f"""<div style="font-family:'Segoe UI',system-ui,sans-serif;width:100%;background:#fff;border:1px solid #e2e8f0;border-bottom:none;border-radius:12px 12px 0 0;box-shadow:0 10px 25px rgba(0,0,0,0.05);overflow:hidden;"><div style="background:#0f172a;padding:20px 25px;display:flex;justify-content:space-between;align-items:center;border-bottom:4px solid {color_estado};"><div><div style="color:#94a3b8;font-size:11px;font-weight:800;">ANÁLISIS DE ESTIBA</div><div style="color:#fff;font-size:26px;font-weight:900;margin:4px 0;">{sku}</div><div style="color:#cbd5e1;font-size:13px;">Formato: <b style="color:#fff;">{formato}</b> | Familia: <b style="color:#fff;">{fam}</b> | Bodega: <b style="color:#38bdf8;">{bodega}</b></div></div><div style="background:{bg_estado};border:1px solid {border_estado};padding:10px 18px;border-radius:6px;text-align:right;"><div style="color:{color_estado};font-size:10px;font-weight:900;">DIAGNÓSTICO</div><div style="color:{color_estado};font-size:15px;font-weight:900;">{estado}</div></div></div><div style="padding:20px 25px 5px 25px;"><div style="display:grid;grid-template-columns:repeat(5,1fr);gap:15px;margin-bottom:15px;"><div class="kpi-box"><div class="kpi-title">{escenario_stock}</div><div class="kpi-value">{fmt(m['Stock'],1)}</div></div><div class="kpi-box" style="background:#f0f9ff;border:1px solid #bae6fd;"><div class="kpi-title">Unid. Pallet</div><div class="kpi-value" style="color:#0284c7;">{fmt(cap,0)}</div></div><div class="kpi-box" style="background:#f0f9ff;border:1px solid #bae6fd;"><div class="kpi-title">Pallets Req.</div><div class="kpi-value" style="color:#0284c7;">{pallets}</div></div><div class="kpi-box {'kpi-box-danger' if es_numero(peso_est) and peso_est > MAX_PESO_PALLET else ''}"><div class="kpi-title">Peso (Kg)</div><div class="kpi-value {'kpi-value-danger' if es_numero(peso_est) and peso_est > MAX_PESO_PALLET else ''}">{fmt(peso_est,1)}</div></div><div class="kpi-box"><div class="kpi-title">Volumen %</div><div class="kpi-value">{fmt(efi_vol,1)}%</div></div></div></div></div>""")
+                        html_datos_base = clean_html(f"""<div style="background:#f8fafc;border:1px solid #e2e8f0;border-top:none;border-radius:0 0 0 12px;padding:20px;font-family:system-ui;height:100%;"><h4 style="margin:0 0 10px 0;font-size:13px;color:#334155;border-bottom:2px solid #e2e8f0;padding-bottom:5px;">📋 Datos Base</h4><div style="display:grid;grid-template-columns:auto 1fr;gap:8px 12px;font-size:12px;color:#475569;"><b>Largo:</b><span>{fmt(a_float(valor_col(fila,'largo',MAPA)),1)} cm</span><b>Ancho:</b><span>{fmt(a_float(valor_col(fila,'ancho',MAPA)),1)} cm</span><b>Alto:</b><span>{fmt(a_float(valor_col(fila,'alto',MAPA)),1)} cm</span><b>Peso:</b><span>{fmt(a_float(valor_col(fila,'peso',MAPA)),2)} kg</span></div><h4 style="margin:16px 0 8px 0;font-size:13px;color:#334155;border-bottom:2px solid #e2e8f0;padding-bottom:5px;">🏷️ Perfil Logístico</h4><div style="display:grid;grid-template-columns:auto 1fr;gap:8px 12px;font-size:12px;color:#475569;"><b>Ranking:</b><span>#{fmt(rank,0) if es_numero(rank) else rank}</span><b>Matriz ABC-XYZ:</b><span style="font-weight:bold;color:#0284c7;">{abc_xyz}</span><b>Zonificación:</b><span style="font-weight:bold;color:#0f766e;">{bodega}</span></div><h4 style="margin:16px 0 8px 0;font-size:13px;color:#334155;border-bottom:2px solid #e2e8f0;padding-bottom:5px;">⚙️ Resultados</h4><div style="display:grid;grid-template-columns:auto 1fr;gap:8px 12px;font-size:12px;color:#475569;"><b style="color:#ef4444;">Excel:</b><b style="color:#ef4444;">{fmt(cap_excel,0)} u</b><b style="color:#10b981;">Óptimo:</b><b style="color:#10b981;">{fmt(cap_optima,0)} u</b><b>Últ. Pallet:</b><span>{fmt(ult_pct,1)}% ({fmt(ult_unids,1)}u)</span></div></div>""")
                         st.markdown(html_header, unsafe_allow_html=True)
-                        
                         col_izq, col_der = st.columns([1, 3])
-                        with col_izq: 
-                            st.markdown(html_datos_base, unsafe_allow_html=True)
+                        with col_izq: st.markdown(html_datos_base, unsafe_allow_html=True)
                         with col_der:
                             if mostrar_graf and not MAPA.get('is_opt_report'):
-                                st.markdown("<div style='border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 12px 0; padding: 20px; background: #ffffff; height: 100%;'>", unsafe_allow_html=True)
-                                
-                                mostrar_3d_sku = st.toggle(f"🧊 Levantar Maqueta 3D", key=f"t_{sku}")
-                                
+                                mostrar_3d_sku = st.toggle("🧊 Levantar Maqueta 3D", key=f"t_{sku}")
                                 c_pb1, c_pb2, c_pb3 = st.columns(3)
-                                with c_pb1: 
-                                    st.markdown(f"<div style='font-size:10px; text-align:center; font-weight:800; color:#334155; margin-bottom:5px;'>PLANO PLANTA (N1)</div>", unsafe_allow_html=True)
+                                with c_pb1:
+                                    st.markdown("<div style='font-size:10px;text-align:center;font-weight:800;color:#334155;'>PLANO PLANTA (N1)</div>", unsafe_allow_html=True)
                                     st.markdown(html_vista_superior(fila, MAPA), unsafe_allow_html=True)
-                                with c_pb2: 
-                                    st.markdown(f"<div style='font-size:10px; text-align:center; font-weight:800; color:#334155; margin-bottom:5px;'>PLANO ALZADO</div>", unsafe_allow_html=True)
+                                with c_pb2:
+                                    st.markdown("<div style='font-size:10px;text-align:center;font-weight:800;color:#334155;'>PLANO ALZADO</div>", unsafe_allow_html=True)
                                     st.markdown(html_vista_lateral(fila, MAPA, m['Capacidad_Usada']), unsafe_allow_html=True)
-                                with c_pb3: 
-                                    if mostrar_3d_sku: 
-                                        st.plotly_chart(renderizar_3d_plotly(fila, MAPA, m['Capacidad_Usada']), use_container_width=True, key=f"pb_{sku}")
-                                    else: 
-                                        st.markdown("<div style='height:200px; display:flex; align-items:center; justify-content:center; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:8px; color:#94a3b8; font-size:11px; font-weight:bold;'>Activa el botón 'Levantar Maqueta 3D' para renderizar.</div>", unsafe_allow_html=True)
-                                
+                                with c_pb3:
+                                    if mostrar_3d_sku: st.plotly_chart(renderizar_3d_plotly(fila, MAPA, m['Capacidad_Usada']), use_container_width=True, key=f"pb_{sku}")
+                                    else: st.markdown("<div style='height:200px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;color:#94a3b8;font-size:11px;font-weight:bold;'>Activa 'Levantar Maqueta 3D'</div>", unsafe_allow_html=True)
                                 if m['Unidades_Sobrante'] > 0:
                                     st.markdown("<hr style='margin:10px 0;'>", unsafe_allow_html=True)
                                     c_ps1, c_ps2, c_ps3 = st.columns(3)
-                                    with c_ps1: 
-                                        st.markdown(f"<div style='font-size:10px; text-align:center; font-weight:800; color:#0284c7; margin-bottom:5px;'>PLANTA PALLET SOBRANTE</div>", unsafe_allow_html=True)
+                                    with c_ps1:
+                                        st.markdown("<div style='font-size:10px;text-align:center;font-weight:800;color:#0284c7;'>PLANTA SOBRANTE</div>", unsafe_allow_html=True)
                                         st.markdown(html_vista_superior(fila, MAPA, m['Unidades_Sobrante']), unsafe_allow_html=True)
-                                    with c_ps2: 
-                                        st.markdown(f"<div style='font-size:10px; text-align:center; font-weight:800; color:#0284c7; margin-bottom:5px;'>ALZADO PALLET SOBRANTE</div>", unsafe_allow_html=True)
+                                    with c_ps2:
+                                        st.markdown("<div style='font-size:10px;text-align:center;font-weight:800;color:#0284c7;'>ALZADO SOBRANTE</div>", unsafe_allow_html=True)
                                         st.markdown(html_vista_lateral(fila, MAPA, m['Capacidad_Usada'], m['Unidades_Sobrante']), unsafe_allow_html=True)
-                                    with c_ps3: 
-                                        if mostrar_3d_sku: 
-                                            st.plotly_chart(renderizar_3d_plotly(fila, MAPA, m['Capacidad_Usada'], m['Unidades_Sobrante']), use_container_width=True, key=f"ps_{sku}")
-                                else:
-                                    st.markdown("<hr style='margin:10px 0;'>", unsafe_allow_html=True)
-                                    st.markdown("<div style='text-align:center; padding: 15px; background: #f0fdf4; border: 1px dashed #bbf7d0; border-radius: 8px; color: #166534; font-size: 13px; font-weight: bold;'>✅ Todos los pallets están 100% completos.</div>", unsafe_allow_html=True)
-                                st.markdown("</div>", unsafe_allow_html=True)
+                                    with c_ps3:
+                                        if mostrar_3d_sku: st.plotly_chart(renderizar_3d_plotly(fila, MAPA, m['Capacidad_Usada'], m['Unidades_Sobrante']), use_container_width=True, key=f"ps_{sku}")
                             else:
-                                st.markdown("<div style='border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 12px 0; padding: 20px; background: #ffffff; height: 100%; display:flex; align-items:center; justify-content:center;'><div style='text-align:center; color:#64748b;'><h4 style='margin:0;'>⚠️ Carga desde Reporte Optimizado</h4><p style='font-size:12px;'>El reporte optimizado no contiene las dimensiones crudas (Largo, Ancho, Alto) necesarias para dibujar el plano individual del producto.</p></div></div>", unsafe_allow_html=True)
+                                st.info("Planos unitarios disponibles al cargar un archivo con medidas de caja (Largo, Ancho, Alto).")
                         st.markdown("<br>", unsafe_allow_html=True)
 
         with tab_descargar:
-            st.write(f"Genera un Excel completo con las **24 columnas WMS** de los **{len(df_f)} SKUs** actuales.")
             st.download_button("📊 Descargar Reporte WMS Completo (Excel 3 Hojas)", data=generar_excel_descarga(st.session_state.df_original, df_f, MAPA), file_name="Reporte_Paletizacion_Optimizado.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         with tab_alertas:
-            alertas = [{"SKU": row[MAPA["sku"]], "Estado": calcular_metricas_dinamicas(row, MAPA, modo)["Estado"], "Pallets": calcular_metricas_dinamicas(row, MAPA, modo)["Pallets"]} for _, row in df_f.iterrows() if "EXCEL" in calcular_metricas_dinamicas(row, MAPA, modo)["Estado"] or "PELIGRO" in calcular_metricas_dinamicas(row, MAPA, modo)["Estado"] or "REVISAR" in calcular_metricas_dinamicas(row, MAPA, modo)["Estado"]]
+            alertas = []
+            for _, row in df_f.iterrows():
+                m_al = calcular_metricas_dinamicas(row, MAPA, modo)
+                if any(k in m_al["Estado"] for k in ("EXCEL", "PELIGRO", "REVISAR")):
+                    alertas.append({"SKU": row[MAPA["sku"]], "Estado": m_al["Estado"], "Pallets": m_al["Pallets"], "Peso_Pallet_kg": round(m_al["Peso_Pallet"], 1) if es_numero(m_al["Peso_Pallet"]) else 0})
             if alertas: st.warning(f"Se encontraron {len(alertas)} SKUs con alertas."); st.dataframe(pd.DataFrame(alertas), use_container_width=True)
             else: st.success("🎉 ¡Excelente! No hay alertas.")
         with tab_datos: st.dataframe(df_f, use_container_width=True)
-    else: st.info("👆 Sube tu archivo Excel para comenzar.")
+    else:
+        st.info("👆 Sube tu archivo Excel para comenzar.")
 
 def mostrar_layout():
     st.title("🏗️ Diseñador de Layout de Bodega")
@@ -743,10 +958,10 @@ def mostrar_layout():
         return
 
     MAPA = st.session_state.mapa_columnas
-    
-    df_layout_orig = preparar_df_layout(st.session_state.df_resultados.copy(), MAPA, "EXCEL")
-    df_layout_opt = preparar_df_layout(st.session_state.df_resultados.copy(), MAPA, "OPTIMO")
-    dict_demanda = {'Data Original': df_layout_orig, 'Data Optimizada': df_layout_opt}
+    dict_demanda = {
+        'Data Original': preparar_df_layout(st.session_state.df_resultados.copy(), MAPA, "EXCEL"),
+        'Data Optimizada': preparar_df_layout(st.session_state.df_resultados.copy(), MAPA, "OPTIMO")
+    }
 
     with st.expander("📦 1. Filtros de Demanda, Slotting y Racks", expanded=True):
         col_f1, col_f2, col_f3 = st.columns(3)
@@ -754,18 +969,17 @@ def mostrar_layout():
             st.session_state.fuente_datos = st.selectbox('📂 Fuente de Datos:', ['Data Original', 'Data Optimizada'], index=['Data Original', 'Data Optimizada'].index(st.session_state.fuente_datos))
             df_fuente_curr = dict_demanda[st.session_state.fuente_datos]
             if 'Bodega' in df_fuente_curr.columns:
-                opc_bod_lay = sorted([str(x) for x in df_fuente_curr['Bodega'].unique() if pd.notna(x) and str(x) != 'nan' and str(x) != 'N/D'])
+                opc_bod_lay = sorted([str(x) for x in df_fuente_curr['Bodega'].unique() if pd.notna(x) and str(x) not in ('nan', 'N/D')])
                 if opc_bod_lay:
                     bod_default_lay = [b for b in st.session_state.get('bodegas_sel', opc_bod_lay) if b in opc_bod_lay] or opc_bod_lay
-                    bod_lay_sel = st.multiselect("🏭 Filtrar por Bodega:", opc_bod_lay, default=bod_default_lay, key="ms_bodega_layout_page")
-                    st.session_state.bodegas_sel = bod_lay_sel
+                    st.session_state.bodegas_sel = st.multiselect("🏭 Filtrar por Bodega:", opc_bod_lay, default=bod_default_lay, key="ms_bodega_layout_page")
         with col_f2:
             st.markdown("<b style='font-size:12px; color:#34495e;'>🔠 Zonas ABC a procesar:</b>", unsafe_allow_html=True)
             cb_a, cb_b, cb_c = st.columns(3)
             with cb_a: st.session_state.chk_a = st.checkbox('Zona A', value=st.session_state.chk_a)
             with cb_b: st.session_state.chk_b = st.checkbox('Zona B', value=st.session_state.chk_b)
             with cb_c: st.session_state.chk_c = st.checkbox('Zona C', value=st.session_state.chk_c)
-            st.session_state.filtro_sublayout = st.text_input("🔍 Buscador Masivo de SKUs (separar por comas, o 'TODOS'):", value=st.session_state.filtro_sublayout)
+            st.session_state.filtro_sublayout = st.text_input("🔍 Buscador Masivo de SKUs (comas o 'TODOS'):", value=st.session_state.filtro_sublayout)
         with col_f3:
             st.session_state.pallets_viga = st.selectbox('Config. Viga (Pallets por nivel):', [1, 2, 3], index=[1,2,3].index(st.session_state.pallets_viga))
             st.session_state.peso_max_pallet = st.number_input('Peso Máx. Viga (kg):', value=st.session_state.peso_max_pallet)
@@ -773,17 +987,14 @@ def mostrar_layout():
     with st.expander("🏢 2. Infraestructura (Bodega, Pilares y Oficinas)", expanded=False):
         c_inf1, c_inf2, c_inf3 = st.columns(3)
         with c_inf1:
-            st.markdown("<b style='font-size:12px; color:#34495e;'>DIMENSIONES BODEGA</b>", unsafe_allow_html=True)
             st.session_state.l_bod = st.number_input('Largo Bodega (m):', value=st.session_state.l_bod)
             st.session_state.a_bod = st.number_input('Ancho Bodega (m):', value=st.session_state.a_bod)
             st.session_state.alt_bod = st.number_input('Alto Útil (m):', value=st.session_state.alt_bod)
         with c_inf2:
-            st.markdown("<b style='font-size:12px; color:#34495e;'>MALLA DE PILARES</b>", unsafe_allow_html=True)
             st.session_state.cant_pilares_x = st.number_input('Cant. Pilares X (0=Auto):', value=st.session_state.cant_pilares_x)
             st.session_state.cant_pilares_y = st.number_input('Cant. Pilares Y (0=Auto):', value=st.session_state.cant_pilares_y)
             st.session_state.dist_pilares_x = st.number_input('Dist. Pilares X (m):', value=st.session_state.dist_pilares_x)
             st.session_state.dist_pilares_y = st.number_input('Dist. Pilares Y (m):', value=st.session_state.dist_pilares_y)
-            st.markdown("<b style='font-size:11px; color:#7f8c8d; margin-top:10px; display:block;'>DIMENSIONES DE PILARES</b>", unsafe_allow_html=True)
             st.session_state.forma_pilar = st.selectbox('Formato Pilar:', ['Cuadrado / Rectangular', 'Circular'], index=['Cuadrado / Rectangular', 'Circular'].index(st.session_state.forma_pilar))
             if st.session_state.forma_pilar == 'Circular':
                 st.session_state.pilar_largo = st.number_input('Diámetro Pilar (m):', value=st.session_state.pilar_largo)
@@ -793,12 +1004,11 @@ def mostrar_layout():
                 with cp1: st.session_state.pilar_largo = st.number_input('Largo X (m):', value=st.session_state.pilar_largo)
                 with cp2: st.session_state.pilar_ancho = st.number_input('Ancho Y (m):', value=st.session_state.pilar_ancho)
         with c_inf3:
-            st.markdown("<b style='font-size:12px; color:#34495e;'>ZONA DE OFICINAS</b>", unsafe_allow_html=True)
             st.session_state.ofi_pos_x = st.number_input('Pos. Inicio X (m):', value=st.session_state.ofi_pos_x)
             st.session_state.ofi_pos_y = st.number_input('Pos. Inicio Y (m):', value=st.session_state.ofi_pos_y)
-            st.session_state.ofi_largo = st.number_input('Largo X (m):', value=st.session_state.ofi_largo)
-            st.session_state.ofi_ancho = st.number_input('Ancho Y (m):', value=st.session_state.ofi_ancho)
-            st.session_state.ofi_alto = st.number_input('Alto Z (m):', value=st.session_state.ofi_alto)
+            st.session_state.ofi_largo = st.number_input('Largo Oficina X (m):', value=st.session_state.ofi_largo)
+            st.session_state.ofi_ancho = st.number_input('Ancho Oficina Y (m):', value=st.session_state.ofi_ancho)
+            st.session_state.ofi_alto = st.number_input('Alto Oficina Z (m):', value=st.session_state.ofi_alto)
 
     with st.expander("🚜 3. Diseño de Tránsito y Operación", expanded=False):
         c_op1, c_op2, c_op3 = st.columns(3)
@@ -813,7 +1023,6 @@ def mostrar_layout():
             st.session_state.ancho_pas_trans = st.number_input('Ancho P. Trans. (m):', value=st.session_state.ancho_pas_trans)
             st.session_state.peso_max_grua = st.number_input('Cap. Grúa (kg):', value=st.session_state.peso_max_grua)
         with c_op3:
-            st.markdown("<b style='font-size:12px; color:#34495e;'>ACCESOS EXTRA</b>", unsafe_allow_html=True)
             p1, p2 = st.columns(2)
             with p1:
                 st.session_state.cant_ptas_norte = st.number_input('Ptas Norte:', value=st.session_state.cant_ptas_norte)
@@ -826,7 +1035,6 @@ def mostrar_layout():
                 st.session_state.w_ptas_este = st.number_input('Ancho E:', value=st.session_state.w_ptas_este)
                 st.session_state.w_ptas_oeste = st.number_input('Ancho O:', value=st.session_state.w_ptas_oeste)
 
-    st.markdown("<br>", unsafe_allow_html=True)
     c_btn1, c_btn2, c_btn3 = st.columns(3)
     with c_btn1:
         st.session_state.racks_en_pared = st.toggle("🧱 ¿Primer rack pegado a la pared?", value=st.session_state.get('racks_en_pared', False))
@@ -841,12 +1049,8 @@ def mostrar_layout():
     if btn_crear_sel:
         raw = st.session_state.filtro_sublayout.strip()
         skus_f = set(s.strip().upper() for s in re.split(r'[,\s;]+', raw) if s.strip())
-        if not skus_f or raw.upper() == 'TODOS':
-            st.session_state.modo_layout_eval = 'todos'
-            st.warning("⚠️ No ingresaste ningún SKU específico. Se cargará la bodega completa.")
-        else: st.session_state.modo_layout_eval = 'filtro'
+        st.session_state.modo_layout_eval = 'todos' if (not skus_f or raw.upper() == 'TODOS') else 'filtro'
         st.session_state.layout_generado = True
-        
     if btn_crear_gen:
         st.session_state.filtro_sublayout = "TODOS"
         st.session_state.layout_generado = True
@@ -854,17 +1058,10 @@ def mostrar_layout():
 
     if btn_propuesta:
         with st.spinner("⏳ Calculando propuesta óptima con IA..."):
-            clases_sel = []
-            if st.session_state.chk_a: clases_sel.append('A')
-            if st.session_state.chk_b: clases_sel.append('B')
-            if st.session_state.chk_c: clases_sel.append('C')
+            clases_sel = [z for z, flg in [('A', st.session_state.chk_a), ('B', st.session_state.chk_b), ('C', st.session_state.chk_c)] if flg]
             df_test_base = dict_demanda[st.session_state.fuente_datos]
             df_test_base = df_test_base[df_test_base['ABC'].isin(clases_sel)]
-            if getattr(st.session_state, 'bodegas_sel', []):
-                df_test_base = df_test_base[df_test_base['Bodega'].isin(st.session_state.bodegas_sel)]
-            raw_f = st.session_state.filtro_sublayout.strip()
-            skus_f = set(s.strip().upper() for s in re.split(r'[,\s;]+', raw_f) if s.strip())
-            if skus_f and raw_f.upper() != 'TODOS': df_test_base = df_test_base[df_test_base['SKU'].astype(str).str.upper().isin(skus_f)]
+            if getattr(st.session_state, 'bodegas_sel', []): df_test_base = df_test_base[df_test_base['Bodega'].isin(st.session_state.bodegas_sel)]
             if not df_test_base.empty:
                 escenarios = []
                 for o in [True, False]:
@@ -872,26 +1069,18 @@ def mostrar_layout():
                         res_ia = motor_calculo_layout(df_test_base, o, v, st.session_state)
                         res_ia.update({'is_vertical': o, 'pal_v': v})
                         escenarios.append(res_ia)
-                if escenarios:
-                    mejor = max(escenarios, key=lambda x: x['diferencia'])
-                    st.session_state.orientacion_rack = 'Vertical (Y)' if mejor['is_vertical'] else 'Horizontal (X)'
-                    st.session_state.pallets_viga = mejor['pal_v']
-                    st.session_state.layout_generado = True
-                    st.session_state.modo_layout_eval = 'todos'
-                    st.success(f"🧠 IA Aplicada: Orientación {'Vertical' if mejor['is_vertical'] else 'Horizontal'}, {mejor['pal_v']} vigas.")
-                    st.rerun()
+                mejor = max(escenarios, key=lambda x: x['diferencia'])
+                st.session_state.orientacion_rack = 'Vertical (Y)' if mejor['is_vertical'] else 'Horizontal (X)'
+                st.session_state.pallets_viga = mejor['pal_v']
+                st.session_state.layout_generado = True
+                st.session_state.modo_layout_eval = 'todos'
+                st.rerun()
 
     if st.session_state.layout_generado:
-        clases_sel = []
-        if st.session_state.chk_a: clases_sel.append('A')
-        if st.session_state.chk_b: clases_sel.append('B')
-        if st.session_state.chk_c: clases_sel.append('C')
-        
+        clases_sel = [z for z, flg in [('A', st.session_state.chk_a), ('B', st.session_state.chk_b), ('C', st.session_state.chk_c)] if flg]
         df_activa = dict_demanda[st.session_state.fuente_datos]
         df_activa = df_activa[df_activa['ABC'].isin(clases_sel)]
-        if getattr(st.session_state, 'bodegas_sel', []):
-            df_activa = df_activa[df_activa['Bodega'].isin(st.session_state.bodegas_sel)]
-        
+        if getattr(st.session_state, 'bodegas_sel', []): df_activa = df_activa[df_activa['Bodega'].isin(st.session_state.bodegas_sel)]
         raw = st.session_state.filtro_sublayout.strip()
         if getattr(st.session_state, 'modo_layout_eval', 'todos') == 'filtro':
             skus_buscados = set(s.strip().upper() for s in re.split(r'[,\s;]+', raw) if s.strip())
@@ -900,48 +1089,15 @@ def mostrar_layout():
         is_vert = ('Vertical' in st.session_state.orientacion_rack) if 'Automática' not in st.session_state.orientacion_rack else (st.session_state.tipo_flujo in ['Flujo en U', 'Flujo en I (Línea Recta)'])
         res_box = motor_calculo_layout(df_activa, is_vert, st.session_state.pallets_viga, st.session_state)
         st.session_state.res_layout_actual = res_box
+        st.session_state.kpi_layout_capacidad = res_box['capacidad']
+        st.session_state.kpi_layout_ubicados = res_box['pallets_ubicados_totales']
 
         dif = res_box['diferencia']
-        s_bg = "#0f172a"
-        s_color = "#10b981" if dif >= 0 else "#ef4444"
         msg_txt = f"✔️ ¡ÉXITO! Caben todos y sobran {dif:,}." if dif >= 0 else f"⚠️ ¡ALERTA! Te faltan {abs(dif):,} posiciones."
+        st.markdown(clean_html(f"""<div style="font-family:'Segoe UI',system-ui,sans-serif;background:#0f172a;border-radius:12px 12px 0 0;padding:18px 25px;display:flex;justify-content:space-between;align-items:center;margin-top:15px;"><div><h3 style="color:#fff;margin:0;font-size:20px;font-weight:800;">🏗️ Evaluación de Capacidad del Layout</h3><p style="color:#94a3b8;margin:3px 0 0 0;font-size:12px;">Zonas: <b style="color:#38bdf8;">{','.join(clases_sel)}</b></p></div><div><span style="background:{'#ecfdf5' if dif >= 0 else '#fef2f2'};color:{'#065f46' if dif >= 0 else '#991b1b'};padding:6px 14px;border-radius:20px;font-size:11px;font-weight:800;">{msg_txt}</span></div></div><div style="background:#f8fafc;border:1px solid #e2e8f0;border-top:none;border-radius:0 0 12px 12px;padding:20px 25px;margin-bottom:20px;"><div style="display:grid;grid-template-columns:repeat(5,1fr);gap:15px;"><div class="kpi-box"><div class="kpi-title">RACKS PLANTA</div><div class="kpi-value">{res_box['modulos']:,}</div></div><div class="kpi-box"><div class="kpi-title">NIVELES ALTURA</div><div class="kpi-value">{res_box['niveles']}</div></div><div class="kpi-box"><div class="kpi-title">CAPACIDAD TOTAL</div><div class="kpi-value" style="color:#4f46e5;">{res_box['capacidad']:,}</div></div><div class="kpi-box"><div class="kpi-title">ALMACENADOS 3D</div><div class="kpi-value" style="color:#7c3aed;">{res_box['pallets_ubicados_totales']:,}</div></div><div class="kpi-box"><div class="kpi-title">DEMANDA EVAL.</div><div class="kpi-value" style="color:{'#dc2626' if dif < 0 else '#d97706'};">{res_box['demanda']:,}</div></div></div></div>"""), unsafe_allow_html=True)
 
-        html_eval = clean_html(f"""
-        <div style="font-family: 'Segoe UI', system-ui, sans-serif; background: #0f172a; border-radius: 12px 12px 0 0; padding: 18px 25px; display: flex; justify-content: space-between; align-items: center; margin-top: 15px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-            <div><h3 style="color: #ffffff; margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.5px;">🏗️ Evaluación de Capacidad del Layout</h3><p style="color: #94a3b8; margin: 3px 0 0 0; font-size: 12px;">Zonas Evaluadas: <b style="color:#38bdf8;">{','.join(clases_sel)}</b></p></div>
-            <div><span style="background: {'#ecfdf5' if dif >= 0 else '#fef2f2'}; color: {'#065f46' if dif >= 0 else '#991b1b'}; padding: 6px 14px; border-radius: 20px; font-size: 11px; font-weight: 800; border: 1px solid {'#10b981' if dif >= 0 else '#ef4444'};">{msg_txt}</span></div>
-        </div>
-        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 12px 12px; padding: 20px 25px; margin-bottom: 20px;">
-            <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 15px;">
-                <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #3b82f6; border-radius:8px; padding:15px; text-align:center;">
-                    <div style="font-size:10px; font-weight:800; color:#64748b; letter-spacing:0.5px; margin-bottom:4px;">RACKS EN PLANTA</div>
-                    <div style="font-size:24px; font-weight:800; color:#0f172a;">{res_box['modulos']:,}</div>
-                </div>
-                <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #10b981; border-radius:8px; padding:15px; text-align:center;">
-                    <div style="font-size:10px; font-weight:800; color:#64748b; letter-spacing:0.5px; margin-bottom:4px;">NIVELES EN ALTURA</div>
-                    <div style="font-size:24px; font-weight:800; color:#0f172a;">{res_box['niveles']}</div>
-                </div>
-                <div style="background:#f5f3ff; border:1px solid #ddd6fe; border-left:4px solid #6366f1; border-radius:8px; padding:15px; text-align:center;">
-                    <div style="font-size:10px; font-weight:800; color:#4338ca; letter-spacing:0.5px; margin-bottom:4px;">CAPACIDAD TOTAL</div>
-                    <div style="font-size:24px; font-weight:800; color:#4f46e5;">{res_box['capacidad']:,}</div>
-                </div>
-                <div style="background:#f5f3ff; border:1px solid #ddd6fe; border-left:4px solid #8b5cf6; border-radius:8px; padding:15px; text-align:center;">
-                    <div style="font-size:10px; font-weight:800; color:#5b21b6; letter-spacing:0.5px; margin-bottom:4px;">ALMACENADOS 3D</div>
-                    <div style="font-size:24px; font-weight:800; color:#7c3aed;">{res_box['pallets_ubicados_totales']:,}</div>
-                </div>
-                <div style="background:{'#fef2f2' if dif < 0 else '#ffffff'}; border:1px solid {'#fecaca' if dif < 0 else '#e2e8f0'}; border-left:4px solid {'#ef4444' if dif < 0 else '#f59e0b'}; border-radius:8px; padding:15px; text-align:center;">
-                    <div style="font-size:10px; font-weight:800; color:{'#991b1b' if dif < 0 else '#b45309'}; letter-spacing:0.5px; margin-bottom:4px;">DEMANDA EVALUADA</div>
-                    <div style="font-size:24px; font-weight:800; color:{'#dc2626' if dif < 0 else '#d97706'};">{res_box['demanda']:,}</div>
-                </div>
-            </div>
-        </div>
-        """)
-        st.markdown(html_eval, unsafe_allow_html=True)
-
-    if st.session_state.layout_generado and st.session_state.res_layout_actual is not None:
         res = st.session_state.res_layout_actual
-        
-        col_exp1, col_exp2 = st.columns([1, 1])
+        col_exp1, col_exp2 = st.columns(2)
         with col_exp1: st.session_state.modo_vista_color = st.selectbox("🎨 Zonificación de Colores Racks:", ['3 Zonas (ABC)', '9 Zonas (ABC-XYZ)'], index=['3 Zonas (ABC)', '9 Zonas (ABC-XYZ)'].index(st.session_state.modo_vista_color))
         with col_exp2:
             st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
@@ -950,17 +1106,14 @@ def mostrar_layout():
         l_m, a_m, w_puerta, flujo = st.session_state.l_bod, st.session_state.a_bod, st.session_state.ancho_porton, st.session_state.tipo_flujo
         fig_2d = go.Figure()
         fig_2d.add_shape(type="rect", x0=0, y0=0, x1=l_m, y1=a_m, line=dict(color="#2c3e50", width=4), fillcolor="#fafafa")
-        
-        pp_d, l_modulo = 1.2, (1.2 * st.session_state.pallets_viga) + (0.10 * (st.session_state.pallets_viga + 1)) + 0.10
+        pp_d, l_modulo = 1.2, res["l_modulo"]
         dict_color_abc = {'A': '#e74c3c', 'B': '#f39c12', 'C': '#3498db'}
         dict_color_abcxyz = {'AX': '#900C3F', 'AY': '#C70039', 'AZ': '#FF5733', 'BX': '#E67E22', 'BY': '#F39C12', 'BZ': '#F1C40F', 'CX': '#2E86C1', 'CY': '#3498DB', 'CZ': '#85C1E9'}
-
         skus_b = set(s.strip().upper() for s in re.split(r'[,\s;]+', st.session_state.filtro_sublayout.strip()) if s.strip()) if getattr(st.session_state, 'modo_layout_eval', 'todos') == 'filtro' else set()
-        if skus_b and 'TODOS' in skus_b: skus_b = set()
+        if 'TODOS' in skus_b: skus_b = set()
 
         path_free, path_block, path_pil, path_destacado, path_apagado, path_mixto = [], [], [], [], [], []
         p_racks = {k: [] for k in list(dict_color_abc.keys()) + list(dict_color_abcxyz.keys())}
-        
         modulos_ocupados = set((s['x'], s['y']) for s in res['almacen'] if s['ocupado'])
         modulos_destacados = set((s['x'], s['y']) for s in res['almacen'] if s['ocupado'] and s['sku'] in skus_b)
         modulos_mixtos = set((s['x'], s['y']) for s in res['almacen'] if s['ocupado'] and s.get('es_mixto', False))
@@ -969,42 +1122,32 @@ def mostrar_layout():
             x_pos, y_rack = mod['x'], mod['y']
             rx0, ry0, rx1, ry1 = (y_rack, x_pos, y_rack+pp_d, x_pos+l_modulo) if res['is_vertical'] else (x_pos, y_rack, x_pos+l_modulo, y_rack+pp_d)
             path = f"M {rx0} {ry0} L {rx1} {ry0} L {rx1} {ry1} L {rx0} {ry1} Z"
-            
             if mod['bloqueado']: path_block.append(path)
             elif (x_pos, y_rack) in modulos_ocupados:
-                if skus_b:
-                    if (x_pos, y_rack) in modulos_destacados: path_destacado.append(path)
-                    else: path_apagado.append(path)
-                elif (x_pos, y_rack) in modulos_mixtos:
-                    path_mixto.append(path)
+                if skus_b: (path_destacado if (x_pos, y_rack) in modulos_destacados else path_apagado).append(path)
+                elif (x_pos, y_rack) in modulos_mixtos: path_mixto.append(path)
                 else:
                     abcs_aqui = [s['abc_xyz'] if '9 Zonas' in st.session_state.modo_vista_color else s['abc'] for s in res['almacen'] if s['x']==x_pos and s['y']==y_rack and s['ocupado']]
                     clase = min(abcs_aqui) if abcs_aqui else None
-                    if clase and clase in p_racks: p_racks[clase].append(path)
-                    else: path_free.append(path)
+                    (p_racks[clase] if clase in p_racks else path_free).append(path)
             else: path_free.append(path)
 
-        for px, py in res['pilares_reales']:
+        for px_c, py_c in res['pilares_reales']:
             if res.get('forma_pilar') == 'Circular':
-                # Adding a small circle approximation using path or just a circle shape
                 r_p = res['pilar_largo'] / 2.0
-                fig_2d.add_shape(type="circle", x0=px-r_p, y0=py-r_p, x1=px+r_p, y1=py+r_p, fillcolor="#e74c3c", line=dict(color="#c0392b", width=1.5))
+                fig_2d.add_shape(type="circle", x0=px_c-r_p, y0=py_c-r_p, x1=px_c+r_p, y1=py_c+r_p, fillcolor="#e74c3c", line=dict(color="#c0392b", width=1.5))
             else:
-                lx = res.get('pilar_largo', 0.5) / 2.0
-                ly = res.get('pilar_ancho', 0.5) / 2.0
-                rx0, ry0, rx1, ry1 = px-lx, py-ly, px+lx, py+ly
-                path_pil.append(f"M {rx0} {ry0} L {rx1} {ry0} L {rx1} {ry1} L {rx0} {ry1} Z")
+                lx, ly = res.get('pilar_largo', 0.5) / 2.0, res.get('pilar_ancho', 0.5) / 2.0
+                path_pil.append(f"M {px_c-lx} {py_c-ly} L {px_c+lx} {py_c-ly} L {px_c+lx} {py_c+ly} L {px_c-lx} {py_c+ly} Z")
 
         if path_free: fig_2d.add_shape(type="path", path=" ".join(path_free), fillcolor="#ecf0f1", line=dict(color="#bdc3c7", width=1))
         if path_block: fig_2d.add_shape(type="path", path=" ".join(path_block), fillcolor="#95a5a6", line=dict(color="#7f8c8d", width=1))
         if path_apagado: fig_2d.add_shape(type="path", path=" ".join(path_apagado), fillcolor="#ecf0f1", line=dict(color="#bdc3c7", width=1))
         if path_destacado: fig_2d.add_shape(type="path", path=" ".join(path_destacado), fillcolor="#2ecc71", line=dict(color="#27ae60", width=2))
         if path_mixto: fig_2d.add_shape(type="path", path=" ".join(path_mixto), fillcolor="#8b5cf6", line=dict(color="#6d28d9", width=1))
-        
         if not skus_b:
             for c_k, color in (dict_color_abcxyz.items() if '9 Zonas' in st.session_state.modo_vista_color else dict_color_abc.items()):
                 if p_racks[c_k]: fig_2d.add_shape(type="path", path=" ".join(p_racks[c_k]), fillcolor=color, line=dict(color="#2c3e50", width=1))
-
         if path_pil: fig_2d.add_shape(type="path", path=" ".join(path_pil), fillcolor="#e74c3c", line=dict(color="#c0392b", width=1.5))
         for st_z in res['staging']: fig_2d.add_shape(type="rect", x0=st_z['x1'], y0=st_z['y1'], x1=st_z['x2'], y1=st_z['y2'], fillcolor="rgba(241, 196, 15, 0.4)", line=dict(color="#f39c12", width=2))
         for ofi in res['oficinas']: fig_2d.add_shape(type="rect", x0=ofi['x'], y0=ofi['y'], x1=ofi['x']+ofi['w'], y1=ofi['y']+ofi['d'], fillcolor="#bdc3c7", line=dict(color="#7f8c8d", width=2))
@@ -1014,367 +1157,391 @@ def mostrar_layout():
             if 'Flujo en U' in flujo: puertas.extend([{'pared': 'S', 'pos': (l_m*0.25)-(w_puerta/2), 'w': w_puerta, 'label': 'IN'}, {'pared': 'S', 'pos': (l_m*0.75)-(w_puerta/2), 'w': w_puerta, 'label': 'OUT'}])
             elif 'Flujo en I' in flujo: puertas.extend([{'pared': 'S', 'pos': (l_m/2)-(w_puerta/2), 'w': w_puerta, 'label': 'IN'}, {'pared': 'N', 'pos': (l_m/2)-(w_puerta/2), 'w': w_puerta, 'label': 'OUT'}])
             elif 'Flujo en L' in flujo: puertas.extend([{'pared': 'S', 'pos': max(1, (l_m*0.15)-(w_puerta/2)), 'w': w_puerta, 'label': 'IN'}, {'pared': 'E', 'pos': max(1, (a_m*0.85)-(w_puerta/2)), 'w': w_puerta, 'label': 'OUT'}])
+        for pared_k, cant_p, w_p_ex, dim_ref in [('N', st.session_state.cant_ptas_norte, st.session_state.w_ptas_norte, l_m), ('S', st.session_state.cant_ptas_sur, st.session_state.w_ptas_sur, l_m), ('E', st.session_state.cant_ptas_este, st.session_state.w_ptas_este, a_m), ('O', st.session_state.cant_ptas_oeste, st.session_state.w_ptas_oeste, a_m)]:
+            if cant_p > 0 and w_p_ex > 0:
+                for i_p in range(1, int(cant_p) + 1):
+                    puertas.append({'pared': pared_k, 'pos': (i_p * (dim_ref / (cant_p + 1))) - (w_p_ex / 2), 'w': w_p_ex, 'label': f'P-{pared_k}{i_p}'})
 
         for p in puertas:
             pared, pos, w, label = p['pared'], p['pos'], p['w'], p['label']
             if pared == 'S': x0, y0, x1, y1, ax, ay = pos, 0, pos+w, 1.5, pos+w/2, 0.75
             elif pared == 'N': x0, y0, x1, y1, ax, ay = pos, a_m-1.5, pos+w, a_m, pos+w/2, a_m-0.75
             elif pared == 'E': x0, y0, x1, y1, ax, ay = l_m-1.5, pos, l_m, pos+w, l_m-0.75, pos+w/2
-            elif pared == 'O': x0, y0, x1, y1, ax, ay = 0, pos, 1.5, pos+w, 0.75, pos+w/2
+            else: x0, y0, x1, y1, ax, ay = 0, pos, 1.5, pos+w, 0.75, pos+w/2
             fig_2d.add_shape(type="rect", x0=x0, y0=y0, x1=x1, y1=y1, fillcolor="#f1c40f", line=dict(color="#f39c12", width=2))
-            fig_2d.add_annotation(x=ax, y=ay, text=f"<b>{label}</b>", showarrow=False, font=dict(size=11, color="black"))
+            fig_2d.add_annotation(x=ax, y=ay, text=f"<b>{label}</b>", showarrow=False, font=dict(size=10, color="black"))
 
-        fig_2d.update_layout(title="Plano CAD 2D del Centro de Distribución (Zonificación Racks)", xaxis=dict(title="Largo (m)", range=[-3, l_m + 3], zeroline=False), yaxis=dict(title="Ancho (m)", range=[-3, a_m + 3], zeroline=False, scaleanchor="x", scaleratio=1), height=650, margin=dict(l=20, r=20, t=50, b=20), plot_bgcolor="#ffffff")
+        fig_2d.update_layout(title="Plano CAD 2D del Centro de Distribución", xaxis=dict(title="Largo (m)", range=[-3, l_m + 3], zeroline=False), yaxis=dict(title="Ancho (m)", range=[-3, a_m + 3], zeroline=False, scaleanchor="x", scaleratio=1), height=620, margin=dict(l=20, r=20, t=50, b=20), plot_bgcolor="#ffffff")
         st.plotly_chart(fig_2d, use_container_width=True)
 
-        st.markdown("<hr>", unsafe_allow_html=True)
-        mostrar_3d_layout = st.toggle("🧊 Cargar Gemelo Digital 3D HD (Three.js WebGL)")
-        
-        if mostrar_3d_layout:
-            with st.spinner("Construyendo Mallas 3D de la Bodega..."):
-                datos_bodega = {
-                    "largo": l_m, "ancho": a_m, "alto": st.session_state.alt_bod, "is_vertical": res['is_vertical'],
-                    "l_modulo": res["l_modulo"], "pp_d": res["pp_d"], "t_marco": res["t_marco"],
-                    "niveles": res["niveles"], "alt_nivel_viga": res["alt_nivel_viga"], "viga_h": res["viga_h"], "ap_w": res["ap_w"],
-                    "slots": [{"id": s["id_posicion"], "x": s["x_pal"], "y": s["y"], "z": s["z"], "sku": s.get("sku", ""), "abc": s.get("abc", "C"), "abc_xyz": s.get("abc_xyz", "CZ"), "ocupado": s["ocupado"], "es_cilindro": s.get("es_cilindro", False), "es_saldo": s.get("es_saldo", False), "es_mixto": s.get("es_mixto", False), "alt_p": s.get("alt_p", 1.2), "destacado": True if not skus_b else (s.get("sku", "").upper() in skus_b), "letra": s["letra_pasillo"], "modulo": s["modulo"], "nivel": s["nivel"]} for s in res["almacen"]],
-                    "racks": [{"x": m["x"], "y": m["y"], "bloqueado": m["bloqueado"]} for m in res["modulos_list"]],
-                    "pilares": res["pilares_reales"], "oficinas": res["oficinas"], "staging": res["staging"], "puertas": puertas,
-                    "hay_filtro": len(skus_b) > 0 if skus_b else False,
-                    "forma_pilar": res.get("forma_pilar", "Cuadrado / Rectangular"),
-                    "pilar_largo": res.get("pilar_largo", 0.5),
-                    "pilar_ancho": res.get("pilar_ancho", 0.5)
+        if st.toggle("🧊 Cargar Gemelo Digital 3D HD (Three.js WebGL)"):
+            datos_bodega = {
+                "largo": l_m, "ancho": a_m, "alto": st.session_state.alt_bod, "is_vertical": res['is_vertical'],
+                "l_modulo": res["l_modulo"], "pp_d": res["pp_d"], "t_marco": res["t_marco"],
+                "niveles": res["niveles"], "alt_nivel_viga": res["alt_nivel_viga"], "viga_h": res["viga_h"], "ap_w": res["ap_w"],
+                "slots": [{"id": s["id_posicion"], "x": s["x_pal"], "y": s["y"], "z": s["z"], "sku": s.get("sku", ""), "abc": s.get("abc", "C"), "abc_xyz": s.get("abc_xyz", "CZ"), "ocupado": s["ocupado"], "es_cilindro": s.get("es_cilindro", False), "alt_p": s.get("alt_p", 1.2), "es_mixto": s.get("es_mixto", False), "destacado": True if not skus_b else (s.get("sku", "").upper() in skus_b), "letra": s["letra_pasillo"], "modulo": s["modulo"], "nivel": s["nivel"]} for s in res["almacen"] if s["ocupado"]],
+                "racks": [{"x": m["x"], "y": m["y"]} for m in res["modulos_list"]],
+                "pilares": res["pilares_reales"], "oficinas": res["oficinas"], "staging": res["staging"], "puertas": puertas,
+                "hay_filtro": len(skus_b) > 0, "forma_pilar": res.get("forma_pilar", "Cuadrado / Rectangular"),
+                "pilar_largo": res.get("pilar_largo", 0.5), "pilar_ancho": res.get("pilar_ancho", 0.5)
+            }
+            html_3d = """<!DOCTYPE html><html><head><style>body{margin:0;overflow:hidden;background:#0f172a;font-family:system-ui,sans-serif;}#c{width:100%;height:780px;position:relative;}#info{position:absolute;top:12px;left:12px;color:#fff;background:rgba(15,23,42,0.88);padding:10px 15px;border-radius:8px;border:1px solid #334155;font-size:12px;z-index:10;}#tt{position:absolute;background:rgba(15,23,42,0.95);color:#fff;padding:10px;border-radius:6px;pointer-events:none;display:none;z-index:20;font-size:12px;border:1px solid #38bdf8;}</style><script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script><script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script></head><body><div id="c"><div id="info">✨ <b>Gemelo Digital WebGL</b> | Clic Izq: Rotar | Der: Mover | Rueda: Zoom</div><div id="tt"></div></div><script>
+            const data = __DATOS__; const modoVista = "__MODO__"; const cont = document.getElementById('c'); const tt = document.getElementById('tt');
+            const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0f172a);
+            const camera = new THREE.PerspectiveCamera(45, cont.clientWidth / 780, 0.5, 1000);
+            camera.position.set(data.largo/2, Math.max(data.largo,data.ancho)*0.85, data.ancho*0.8);
+            const renderer = new THREE.WebGLRenderer({antialias:true}); renderer.setSize(cont.clientWidth, 780); cont.appendChild(renderer.domElement);
+            const controls = new THREE.OrbitControls(camera, renderer.domElement); controls.target.set(data.largo/2, 0, -data.ancho/2); controls.update();
+            scene.add(new THREE.AmbientLight(0xffffff, 0.7)); const dl = new THREE.DirectionalLight(0xffffff, 0.8); dl.position.set(data.largo/2, 40, -data.ancho/2); scene.add(dl);
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(data.largo+16, data.ancho+16), new THREE.MeshStandardMaterial({color:0x1e293b})); floor.rotation.x = -Math.PI/2; floor.position.set(data.largo/2, -0.02, -data.ancho/2); scene.add(floor);
+            const pilMat = new THREE.MeshStandardMaterial({color:0xdc2626});
+            data.pilares.forEach(p => { let m = data.forma_pilar==='Circular' ? new THREE.Mesh(new THREE.CylinderGeometry(data.pilar_largo/2,data.pilar_largo/2,data.alto,14),pilMat) : new THREE.Mesh(new THREE.BoxGeometry(data.pilar_largo,data.alto,data.pilar_ancho),pilMat); m.position.set(p[0],data.alto/2,-p[1]); scene.add(m); });
+            data.oficinas.forEach(o => { const h=o.h||3.5; const m=new THREE.Mesh(new THREE.BoxGeometry(o.w,h,o.d),new THREE.MeshStandardMaterial({color:0x64748b,transparent:true,opacity:0.75})); m.position.set(o.x+o.w/2,h/2,-(o.y+o.d/2)); scene.add(m); });
+            const postMat = new THREE.MeshStandardMaterial({color:0x0f172a}); const beamMat = new THREE.MeshStandardMaterial({color:0xe67e22});
+            const lm = data.l_modulo, pd = data.pp_d, hr = Math.max(data.niveles*data.alt_nivel_viga, data.alt_nivel_viga);
+            const postGeo = new THREE.BoxGeometry(0.08, hr, 0.08);
+            const beamGeoH = new THREE.BoxGeometry(lm-0.16, data.viga_h, 0.05); const beamGeoV = new THREE.BoxGeometry(0.05, data.viga_h, lm-0.16);
+            data.racks.forEach(r => {
+                const rx=r.x, ry=r.y, isV=data.is_vertical;
+                const pts = isV ? [[ry,rx],[ry+pd-0.08,rx],[ry,rx+lm-0.08],[ry+pd-0.08,rx+lm-0.08]] : [[rx,ry],[rx+lm-0.08,ry],[rx,ry+pd-0.08],[rx+lm-0.08,ry+pd-0.08]];
+                pts.forEach(pt => { const p=new THREE.Mesh(postGeo,postMat); p.position.set(pt[0]+0.04,hr/2,-(pt[1]+0.04)); scene.add(p); });
+                for(let n=1;n<=data.niveles;n++){ const zv=n*data.alt_nivel_viga-data.viga_h; if(!isV){ const b1=new THREE.Mesh(beamGeoH,beamMat); b1.position.set(rx+lm/2,zv,-(ry+0.025)); scene.add(b1); const b2=new THREE.Mesh(beamGeoH,beamMat); b2.position.set(rx+lm/2,zv,-(ry+pd-0.025)); scene.add(b2); } else { const b1=new THREE.Mesh(beamGeoV,beamMat); b1.position.set(ry+0.025,zv,-(rx+lm/2)); scene.add(b1); const b2=new THREE.Mesh(beamGeoV,beamMat); b2.position.set(ry+pd-0.025,zv,-(rx+lm/2)); scene.add(b2); } }
+            });
+            const colABC={'A':0xef4444,'B':0xf59e0b,'C':0x3b82f6}, colXYZ={'AX':0x900C3F,'AY':0xC70039,'AZ':0xFF5733,'BX':0xE67E22,'BY':0xF39C12,'BZ':0xF1C40F,'CX':0x2E86C1,'CY':0x3498DB,'CZ':0x85C1E9};
+            const interactivos = []; const matCache = {};
+            function getMat(c, op){ const k=c+'_'+op; if(!matCache[k]) matCache[k]=new THREE.MeshStandardMaterial({color:c,transparent:op<1,opacity:op}); return matCache[k]; }
+            const isV = data.is_vertical; const pW = isV ? pd-0.1 : data.ap_w; const pD = isV ? data.ap_w : pd-0.1; const palGeo = new THREE.BoxGeometry(pW, 0.12, pD);
+            data.slots.forEach(s => {
+                let c = modoVista==='9 Zonas (ABC-XYZ)' ? (colXYZ[s.abc_xyz]||0x3b82f6) : (colABC[s.abc]||0x3b82f6);
+                if(s.es_mixto) c = 0x8b5cf6;
+                let op = 1.0; if(data.hay_filtro && !s.destacado){ op=0.12; c=0x94a3b8; } else if(data.hay_filtro && s.destacado){ c=0x22c55e; }
+                const px = isV ? s.y+0.05 : s.x; const py = isV ? s.x+0.05 : s.y+0.05;
+                const pb = new THREE.Mesh(palGeo, getMat(0xb88252, op)); pb.position.set(px+pW/2, s.z+0.06, -(py+pD/2)); scene.add(pb);
+                const h = Math.max(0.25, s.alt_p-0.12);
+                const cm = s.es_cilindro ? new THREE.Mesh(new THREE.CylinderGeometry(Math.min(pW,pD)/2.2,Math.min(pW,pD)/2.2,h,12), getMat(c,op)) : new THREE.Mesh(new THREE.BoxGeometry(pW-0.05,h,pD-0.05), getMat(c,op));
+                cm.position.set(px+pW/2, s.z+0.12+h/2, -(py+pD/2));
+                cm.userData = s; interactivos.push(cm); scene.add(cm);
+            });
+            const rc = new THREE.Raycaster(); const mouse = new THREE.Vector2();
+            cont.addEventListener('mousemove', e => {
+                const rect = cont.getBoundingClientRect(); mouse.x = ((e.clientX-rect.left)/rect.width)*2-1; mouse.y = -((e.clientY-rect.top)/rect.height)*2+1;
+                rc.setFromCamera(mouse, camera); const hits = rc.intersectObjects(interactivos);
+                if(hits.length>0){ const d=hits[0].object.userData; tt.style.display='block'; tt.style.left=(e.clientX-rect.left+12)+'px'; tt.style.top=(e.clientY-rect.top+12)+'px'; tt.innerHTML=`<b>📍 ${d.id}</b><br>SKU: ${d.sku}<br>Alto: ${d.alt_p.toFixed(2)}m`; } else { tt.style.display='none'; }
+            });
+            function anim(){ requestAnimationFrame(anim); controls.update(); renderer.render(scene, camera); } anim();
+            </script></body></html>""".replace("__DATOS__", json.dumps(datos_bodega)).replace("__MODO__", st.session_state.modo_vista_color)
+            components.html(html_3d, height=790)
+
+# ============================================================
+# 5. MÓDULO: CUBICADOR DE TRANSPORTE CON OPTIMIZADOR IA MIXTO
+# ============================================================
+def mostrar_transporte():
+    st.markdown(css_styles, unsafe_allow_html=True)
+    st.title("🚛 Cubicador Inteligente de Transporte (TMS IA)")
+    st.caption("Optimización exacta de flota homogénea o mixta (40H, 20H, Ramplas, Camiones), remonte 3D y reporte consolidado.")
+
+    with st.expander("🧠 1. Modo de Planificación de Flota y Equipos Disponibles", expanded=True):
+        modo_flota = st.radio(
+            "Estrategia de Asignación de Vehículos:",
+            ["🧠 Propuesta Inteligente IA (Flota Mixta Exacta)", "🚚 Tipo de Vehículo Único (Flota Homogénea)"],
+            horizontal=True
+        )
+        catalogo_uso = {k: dict(v) for k, v in FLOTA_ESTANDAR.items()}
+
+        if "Inteligente IA" in modo_flota:
+            c_ia1, c_ia2 = st.columns([2.2, 1])
+            with c_ia1:
+                opc_pool = [k for k in FLOTA_ESTANDAR.keys() if "Personalizado" not in k]
+                default_pool = [
+                    "Contenedor 40' High Cube (40H)",
+                    "Contenedor 20' High Cube (20H)",
+                    "Rampla / Semirremolque 13.6m (28 Ton)"
+                ]
+                vehiculos_candidatos = st.multiselect(
+                    " flota habilitada para que la IA combine medidas exactas (ej. 40H + 20H + Ramplas + Camiones):",
+                    options=opc_pool,
+                    default=default_pool
+                )
+            with c_ia2:
+                permitir_remonte = st.toggle("⏫ Permitir Remonte (Apilar Nivel 2)", value=True)
+                permitir_giro = st.toggle("🔄 Permitir Giro 90° (Pinwheel)", value=True)
+        else:
+            c_v1, c_v2, c_v3 = st.columns([1.4, 1.6, 1.0])
+            with c_v1:
+                veh_sel = st.selectbox("Seleccionar Unidad de Transporte:", list(FLOTA_ESTANDAR.keys()))
+                spec = FLOTA_ESTANDAR[veh_sel]
+                es_custom = "Personalizado" in veh_sel
+            with c_v2:
+                cv_a, cv_b, cv_c, cv_d = st.columns(4)
+                l_veh = cv_a.number_input("Largo (m):", value=spec["largo"], min_value=1.5, step=0.1, disabled=not es_custom)
+                a_veh = cv_b.number_input("Ancho (m):", value=spec["ancho"], min_value=1.2, step=0.05, disabled=not es_custom)
+                h_veh = cv_c.number_input("Alto (m):", value=spec["alto"], min_value=1.2, step=0.05, disabled=not es_custom)
+                p_veh = cv_d.number_input("Peso Máx (kg):", value=spec["peso_max"], min_value=500.0, step=500.0, disabled=not es_custom)
+                catalogo_uso[veh_sel].update({"largo": l_veh, "ancho": a_veh, "alto": h_veh, "peso_max": p_veh})
+            with c_v3:
+                permitir_remonte = st.toggle("⏫ Permitir Remonte (Nivel 2)", value=True)
+                permitir_giro = st.toggle("🔄 Permitir Giro 90°", value=True)
+            vehiculos_candidatos = [veh_sel]
+
+    st.markdown("### 📋 2. Origen de Carga a Despachar")
+    fuente_carga = st.radio(
+        "Selecciona el origen de los pallets a cubicar:",
+        ["📝 Armar Manifiesto de Despacho (Multi-Medida / Por SKU)", "🏭 Cubicar Todo el Stock Filtrado de Bodega", "⚡ Simulador Rápido de Lotes (Sin Excel)"],
+        horizontal=True
+    )
+
+    pallets_para_cubicar = []
+
+    if fuente_carga == "📝 Armar Manifiesto de Despacho (Multi-Medida / Por SKU)":
+        col_add1, col_add2 = st.columns([1.25, 1.75])
+        with col_add1:
+            st.markdown("<div style='background:#fff;padding:16px;border-radius:10px;border:1px solid #e2e8f0;'>", unsafe_allow_html=True)
+            modo_ingreso = st.radio("Agregar ítem desde:", ["Base de Datos Excel", "Ingreso Libre (Medidas Especiales)"], horizontal=True)
+            if modo_ingreso == "Base de Datos Excel" and st.session_state.df_resultados is not None:
+                df_db = st.session_state.df_resultados
+                mapa = st.session_state.mapa_columnas
+                skus_disp = df_db[mapa["sku"]].astype(str).unique().tolist()
+                sku_add = st.selectbox("Seleccionar SKU:", skus_disp)
+                cant_pal_add = st.number_input("Cantidad de Pallets:", min_value=1, max_value=2000, value=15)
+                apilable_add = st.checkbox("Admite remonte (apilable)", value=True)
+                if st.button("➕ Agregar SKU al Manifiesto", type="primary", use_container_width=True):
+                    fila_s = df_db[df_db[mapa["sku"]].astype(str) == sku_add].iloc[0]
+                    m_s = calcular_metricas_dinamicas(fila_s, mapa, "OPTIMO")
+                    lp_m = a_float(valor_col(fila_s, "largo_pallet", mapa), 120) / 100.0
+                    ap_m = a_float(valor_col(fila_s, "ancho_pallet", mapa), 100) / 100.0
+                    ht_m = a_float(valor_col(fila_s, "altura_total", mapa), 130) / 100.0
+                    peso_m = m_s["Peso_Pallet"] if es_numero(m_s["Peso_Pallet"]) else 650.0
+                    es_cil = es_formato_circular(valor_col(fila_s, "formato", mapa))
+                    st.session_state.manifiesto_transporte.append({
+                        "SKU": sku_add, "Pallets": int(cant_pal_add), "Largo_m": round(lp_m, 2),
+                        "Ancho_m": round(ap_m, 2), "Alto_m": round(ht_m, 2), "Peso_Unit_kg": round(peso_m, 1),
+                        "Apilable": apilable_add, "Cilindrico": es_cil
+                    })
+            else:
+                if modo_ingreso == "Base de Datos Excel" and st.session_state.df_resultados is None:
+                    st.caption("ℹ️ Sube un Excel en la Cubicadora o agrega lotes libres aquí abajo:")
+                c_m1, c_m2 = st.columns(2)
+                sku_l = c_m1.text_input("Etiqueta / SKU:", value="LOTE-A")
+                cant_l = c_m2.number_input("Cant. Pallets:", min_value=1, max_value=2000, value=25)
+                c_m3, c_m4, c_m5 = st.columns(3)
+                lp_l = c_m3.number_input("Largo (m):", min_value=0.5, max_value=3.0, value=1.20, step=0.05)
+                ap_l = c_m4.number_input("Ancho (m):", min_value=0.5, max_value=3.0, value=1.00, step=0.05)
+                hp_l = c_m5.number_input("Alto (m):", min_value=0.3, max_value=2.65, value=1.25, step=0.05)
+                peso_l = st.number_input("Peso por Pallet (kg):", min_value=20.0, max_value=3000.0, value=600.0, step=25.0)
+                apil_l = st.checkbox("Admite apilamiento (remonte)", value=True, key="chk_apil_libre")
+                if st.button("➕ Agregar Lote al Manifiesto", type="primary", use_container_width=True):
+                    st.session_state.manifiesto_transporte.append({
+                        "SKU": sku_l, "Pallets": int(cant_l), "Largo_m": round(lp_l, 2),
+                        "Ancho_m": round(ap_l, 2), "Alto_m": round(hp_l, 2), "Peso_Unit_kg": round(peso_l, 1),
+                        "Apilable": apil_l, "Cilindrico": False
+                    })
+
+            if st.session_state.ordenes_picking:
+                if st.button("📤 Importar Olas de Picking (Outbound)", use_container_width=True):
+                    for ord_p in st.session_state.ordenes_picking:
+                        st.session_state.manifiesto_transporte.append({
+                            "SKU": ord_p["SKU"], "Pallets": int(ord_p["Pallets"]), "Largo_m": 1.20,
+                            "Ancho_m": 1.00, "Alto_m": 1.35, "Peso_Unit_kg": 650.0, "Apilable": True, "Cilindrico": False
+                        })
+                    st.success("Órdenes agregadas.")
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        with col_add2:
+            if st.session_state.manifiesto_transporte:
+                df_man = pd.DataFrame(st.session_state.manifiesto_transporte)
+                st.dataframe(df_man, use_container_width=True, height=230)
+                if st.button("🗑️ Vaciar Manifiesto", use_container_width=True):
+                    st.session_state.manifiesto_transporte = []
+                    st.session_state.res_transporte = None
+                    st.rerun()
+                for row_m in st.session_state.manifiesto_transporte:
+                    for _ in range(int(row_m["Pallets"])):
+                        pallets_para_cubicar.append({
+                            "sku": str(row_m["SKU"]), "largo": float(row_m["Largo_m"]), "ancho": float(row_m["Ancho_m"]),
+                            "alto": float(row_m["Alto_m"]), "peso": float(row_m["Peso_Unit_kg"]),
+                            "apilable": bool(row_m["Apilable"]), "es_cilindro": bool(row_m.get("Cilindrico", False)), "es_saldo": False
+                        })
+            else:
+                st.info("Agrega uno o varios lotes (incluso con distintas medidas de pallet, ej. 1.20x1.00m y 1.20x1.20m) para que la IA proponga la combinación exacta de equipos.")
+
+    elif fuente_carga == "🏭 Cubicar Todo el Stock Filtrado de Bodega":
+        if st.session_state.df_resultados is None:
+            st.warning("⚠️ Carga primero el archivo Excel en 'Cubicadora WMS'.")
+        else:
+            df_prep = preparar_df_layout(st.session_state.df_resultados.copy(), st.session_state.mapa_columnas, "OPTIMO")
+            if getattr(st.session_state, 'bodegas_sel', []):
+                df_prep = df_prep[df_prep['Bodega'].isin(st.session_state.bodegas_sel)]
+            tot_disp = max(1, int(df_prep["Cantidad_Pallets"].sum()))
+            max_lim = st.slider("Cantidad de pallets del inventario a despachar:", min_value=1, max_value=tot_disp, value=min(350, tot_disp))
+            cont_p = 0
+            for _, r_p in df_prep.iterrows():
+                if cont_p >= max_lim: break
+                cant_t = int(r_p["Cantidad_Pallets"])
+                p_comp = int(r_p["Pallets_Completos_Optimo"])
+                for idx_u in range(cant_t):
+                    if cont_p >= max_lim: break
+                    es_s = idx_u >= p_comp
+                    pct_s = (r_p["Unidades_Sobrante_Optimo"] / max(1, r_p["Capacidad_Optima"])) if es_s else 1.0
+                    pallets_para_cubicar.append({
+                        "sku": str(r_p["SKU"]), "largo": float(r_p["Largo_Pal_m"]), "ancho": float(r_p["Ancho_Pal_m"]),
+                        "alto": max(0.35, float(r_p["Alto_m"]) * pct_s), "peso": max(50.0, float(r_p["Peso_Pallet_kg"]) * pct_s),
+                        "apilable": True, "es_cilindro": es_formato_circular(r_p["Formato"]), "es_saldo": es_s
+                    })
+                    cont_p += 1
+            st.info(f"📦 Listos **{len(pallets_para_cubicar):,} pallets** reales del inventario para optimización de flota.")
+
+    else:
+        st.caption("Simula rápidamente dos tipos de pallets distintos a la vez (ej. Estándar Exportación 1.2x1.0m + Industrial Ancho 1.2x1.2m):")
+        cs1, cs2 = st.columns(2)
+        with cs1:
+            st.markdown("**Lote 1 (Ej. Pallet 1.20 x 1.00 m — Ideal Contenedor)**")
+            q1, q2, q3, q4 = st.columns(4)
+            c_l1 = q1.number_input("Cant. Lote 1:", min_value=0, max_value=2000, value=480)
+            al_l1 = q2.number_input("Alto L1 (m):", min_value=0.4, max_value=2.6, value=1.25, step=0.05)
+            pe_l1 = q3.number_input("Peso L1 (kg):", min_value=50.0, max_value=2500.0, value=600.0, step=25.0)
+            an_l1 = q4.selectbox("Base L1 (m):", ["1.20 x 1.00", "1.20 x 0.80"], index=0)
+            w_l1 = 1.00 if "1.00" in an_l1 else 0.80
+        with cs2:
+            st.markdown("**Lote 2 (Ej. Pallet 1.20 x 1.20 m — Ideal Rampla Ancha)**")
+            r1, r2, r3, r4 = st.columns(4)
+            c_l2 = r1.number_input("Cant. Lote 2:", min_value=0, max_value=2000, value=160)
+            al_l2 = r2.number_input("Alto L2 (m):", min_value=0.4, max_value=2.6, value=1.30, step=0.05)
+            pe_l2 = r3.number_input("Peso L2 (kg):", min_value=50.0, max_value=2500.0, value=620.0, step=25.0)
+            an_l2 = r4.selectbox("Base L2 (m):", ["1.20 x 1.20", "1.20 x 1.00"], index=0)
+            w_l2 = 1.20 if "1.20 x 1.20" in an_l2 else 1.00
+
+        for _ in range(int(c_l1)):
+            pallets_para_cubicar.append({"sku": "LOT-EXP", "largo": 1.20, "ancho": w_l1, "alto": al_l1, "peso": pe_l1, "apilable": True, "es_cilindro": False, "es_saldo": False})
+        for _ in range(int(c_l2)):
+            pallets_para_cubicar.append({"sku": "LOT-NAC", "largo": 1.20, "ancho": w_l2, "alto": al_l2, "peso": pe_l2, "apilable": True, "es_cilindro": False, "es_saldo": False})
+
+    if pallets_para_cubicar:
+        if not vehiculos_candidatos:
+            st.warning("⚠️ Selecciona al menos un tipo de vehículo o contenedor en la sección 1.")
+        elif st.button("🚀 Calcular Flota Exacta y Cubicar en 3D", type="primary", use_container_width=True):
+            with st.spinner("🧠 Optimizando combinación exacta de equipos, saldos finales y centro de gravedad..."):
+                camiones_res, rechazados = optimizar_flota_ia_mixta(
+                    pallets_para_cubicar, vehiculos_candidatos, catalogo_uso,
+                    permitir_remonte=permitir_remonte, permitir_giro=permitir_giro
+                )
+                st.session_state.res_transporte = {
+                    "camiones": camiones_res,
+                    "rechazados": rechazados,
+                    "resumen_frase": formatear_resumen_flota(camiones_res),
+                    "es_ia": "Inteligente IA" in modo_flota
                 }
-                json_data = json.dumps(datos_bodega)
-                html_template = """
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <style>
-                        body { margin: 0; overflow: hidden; background-color: #0f172a; font-family: system-ui, -apple-system, sans-serif; }
-                        #canvas-container { width: 100vw; height: 100vh; position: relative; }
-                        #info-overlay { position: absolute; top: 15px; left: 15px; color: white; background: rgba(15, 23, 42, 0.88); padding: 12px 18px; border-radius: 8px; border: 1px solid #334155; font-size: 13px; pointer-events: none; z-index: 100; box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
-                        #tooltip { position: absolute; background: rgba(15, 23, 42, 0.95); color: #fff; padding: 12px; border-radius: 6px; pointer-events: none; display: none; z-index: 1000; font-size: 13px; border: 1px solid #38bdf8; box-shadow: 0 6px 12px rgba(0,0,0,0.4); line-height: 1.5; min-width: 180px; }
-                    </style>
-                    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-                    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
-                </head>
-                <body>
-                    <div id="info-overlay">
-                        ✨ <b>Gemelo Digital HD Completo (WebGL)</b><br>
-                        🏢 <i>Mueve el ratón sobre un pallet para ver sus datos.</i><br>
-                        🎮 <i>Clic Izq: Rotar 360° | Clic Der: Desplazar | Rueda: Zoom</i>
-                    </div>
-                    <div id="canvas-container">
-                        <div id="tooltip"></div>
-                    </div>
-                    <script>
-                        const data = __DATOS_JSON__;
-                        const modoVista = "__MODO_VISTA__";
-                        const container = document.getElementById('canvas-container');
-                        const tooltip = document.getElementById('tooltip');
-                        const scene = new THREE.Scene();
-                        scene.background = new THREE.Color(0x0f172a);
-                        scene.fog = new THREE.FogExp2(0x0f172a, 0.008);
 
-                        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / 850, 0.5, 1000);
-                        const maxDim = Math.max(data.largo, data.ancho);
-                        camera.position.set(data.largo / 2, maxDim * 0.9, data.ancho * 0.8);
+    if st.session_state.res_transporte is not None:
+        rt = st.session_state.res_transporte
+        cams = rt["camiones"]
+        if rt["rechazados"]:
+            st.error(f"⚠️ {len(rt['rechazados'])} pallets superan las dimensiones o el tonelaje máximo de todos los equipos habilitados.")
 
-                        const renderer = new THREE.WebGLRenderer({ antialias: true });
-                        renderer.setSize(window.innerWidth, 850);
-                        renderer.shadowMap.enabled = true;
-                        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-                        container.appendChild(renderer.domElement);
+        if cams:
+            tot_cam = len(cams)
+            tot_pal_ub = sum(len(c["items"]) for c in cams)
+            peso_flota = sum(c["peso_actual"] for c in cams)
+            prom_piso = float(np.mean([c["pct_piso"] for c in cams]))
+            prom_peso = float(np.mean([c["pct_peso"] for c in cams]))
+            frase_flota = rt["resumen_frase"]
 
-                        const controls = new THREE.OrbitControls(camera, renderer.domElement);
-                        controls.target.set(data.largo / 2, 0, -data.ancho / 2);
-                        controls.update();
+            # BANNER EJECUTIVO CON LA PROPUESTA EXACTA (EJ: "12 de 40H, 2 de 20H y 4 Ramplas")
+            st.markdown(f"""
+            <div style="background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 60%,#0891b2 100%);border-radius:12px;padding:22px 28px;margin:18px 0;color:white;box-shadow:0 8px 20px rgba(15,23,42,0.2);">
+                <div style="font-size:11px;font-weight:800;letter-spacing:1px;color:#7dd3fc;text-transform:uppercase;">🧠 PROPUESTA EXACTA DE FLOTA REQUERIDA</div>
+                <div style="font-size:28px;font-weight:900;margin:6px 0 4px 0;letter-spacing:-0.5px;">🚛 Se requieren: <span style="color:#fde047;">{frase_flota}</span></div>
+                <div style="font-size:13px;color:#e2e8f0;">Total unidades físicas: <b>{tot_cam} vehículos/contenedores</b> &nbsp;|&nbsp; Carga total estibada: <b>{tot_pal_ub:,} pallets ({peso_flota:,.0f} kg)</b></div>
+            </div>
+            """, unsafe_allow_html=True)
 
-                        window.addEventListener('resize', () => {
-                            camera.aspect = window.innerWidth / window.innerHeight;
-                            camera.updateProjectionMatrix();
-                            renderer.setSize(window.innerWidth, window.innerHeight);
-                        });
+            k_t1, k_t2, k_t3, k_t4 = st.columns(4)
+            k_t1.metric("🚛 Total Equipos", f"{tot_cam} Unidades")
+            k_t2.metric("📦 Pallets Cargados", f"{tot_pal_ub:,} pal")
+            k_t3.metric("⚖️ Ocupación Peso Prom.", f"{prom_peso:.1f}%")
+            k_t4.metric("📐 Ocupación Piso Prom.", f"{prom_piso:.1f}%")
 
-                        const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
-                        scene.add(ambientLight);
+            # TABLA DE DESGLOSE POR TIPO DE EQUIPO
+            conteo_df = []
+            for cod in ORDEN_PRIORIDAD_FLOTA:
+                sub = [c for c in cams if c["corto"] == cod]
+                if sub:
+                    c0 = sub[0]
+                    conteo_df.append({
+                        "Código": cod,
+                        "Tipo de Equipo / Contenedor": c0["veh_nombre"],
+                        "Cantidad Exacta": len(sub),
+                        "Medidas Útiles (LxAxH)": f"{c0['l']:.2f}m x {c0['a']:.2f}m x {c0['h']:.2f}m",
+                        "Pallets Asignados": sum(len(x["items"]) for x in sub),
+                        "Peso Total (kg)": f"{sum(x['peso_actual'] for x in sub):,.0f} kg",
+                        "% Uso Piso Prom.": f"{np.mean([x['pct_piso'] for x in sub]):.1f}%",
+                        "% Uso Peso Prom.": f"{np.mean([x['pct_peso'] for x in sub]):.1f}%"
+                    })
+            st.markdown("#### 📊 Desglose Consolidado por Tipo de Unidad")
+            st.dataframe(pd.DataFrame(conteo_df), use_container_width=True, hide_index=True)
 
-                        const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
-                        dirLight.position.set(data.largo / 2, 40, -data.ancho / 2);
-                        dirLight.castShadow = true;
-                        dirLight.shadow.mapSize.width = 2048;
-                        dirLight.shadow.mapSize.height = 2048;
-                        scene.add(dirLight);
+            col_sel_cam, col_dl_cam = st.columns([2, 1])
+            with col_sel_cam:
+                opciones_cam = [
+                    f"Unidad #{c['id_camion']:02d} [{c['corto']}] — {len(c['items'])} Pallets | {c['peso_actual']:,.0f} kg ({c['pct_peso']:.1f}% Peso | {c['pct_piso']:.1f}% Piso)"
+                    for c in cams
+                ]
+                idx_cam_ver = st.selectbox("🔍 Inspeccionar Plano 2D/3D de cada Unidad:", range(len(cams)), format_func=lambda i: opciones_cam[i])
+            with col_dl_cam:
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                st.download_button(
+                    "📥 Descargar Reporte Flota IA (Excel 3 Hojas)",
+                    data=generar_manifiesto_transporte_excel(cams),
+                    file_name="Reporte_Flota_Exacta_TMS.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True
+                )
 
-                        const floorGeo = new THREE.PlaneGeometry(data.largo + 20, data.ancho + 20);
-                        const floorMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.2 });
-                        const floor = new THREE.Mesh(floorGeo, floorMat);
-                        floor.rotation.x = -Math.PI / 2;
-                        floor.position.set(data.largo / 2, -0.02, -data.ancho / 2);
-                        floor.receiveShadow = true;
-                        scene.add(floor);
+            cam_activo = cams[idx_cam_ver]
+            st.info(f"**Diagnóstico Unidad #{cam_activo['id_camion']:02d} ({cam_activo['veh_nombre']}):** {cam_activo['estado_cog']} — CoG X: **{cam_activo['cog_x']:.2f} m** | CoG Y: **{cam_activo['cog_y']:.2f} m** (Centro eje Y: {cam_activo['a']/2:.2f} m).")
 
-                        const grid = new THREE.GridHelper(Math.max(data.largo, data.ancho) + 20, 50, 0x38bdf8, 0x334155);
-                        grid.position.set(data.largo / 2, 0, -data.ancho / 2);
-                        scene.add(grid);
+            st.plotly_chart(renderizar_camion_2d(cam_activo), use_container_width=True)
+            st.plotly_chart(renderizar_camion_3d(cam_activo), use_container_width=True)
 
-                        const linePoints = [
-                            new THREE.Vector3(0, 0.05, 0), new THREE.Vector3(data.largo, 0.05, 0),
-                            new THREE.Vector3(data.largo, 0.05, -data.ancho), new THREE.Vector3(0, 0.05, -data.ancho),
-                            new THREE.Vector3(0, 0.05, 0)
-                        ];
-                        const lineGeo = new THREE.BufferGeometry().setFromPoints(linePoints);
-                        const lineMat = new THREE.LineBasicMaterial({ color: 0xeab308, linewidth: 3 });
-                        scene.add(new THREE.Line(lineGeo, lineMat));
-
-                        const pilMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.3 });
-                        data.pilares.forEach(p => {
-                            if (p[0] <= data.largo && p[1] <= data.ancho) {
-                                let mesh;
-                                if (data.forma_pilar === 'Circular') {
-                                    mesh = new THREE.Mesh(new THREE.CylinderGeometry(data.pilar_largo/2, data.pilar_largo/2, data.alto, 16), pilMat);
-                                } else {
-                                    mesh = new THREE.Mesh(new THREE.BoxGeometry(data.pilar_largo, data.alto, data.pilar_ancho), pilMat);
-                                }
-                                mesh.position.set(p[0], data.alto/2, -p[1]);
-                                mesh.castShadow = true;
-                                scene.add(mesh);
-                            }
-                        });
-
-                        function createFloorLabel(text, w, d, textColor) {
-                            const canvas = document.createElement('canvas');
-                            canvas.width = 512; canvas.height = 128;
-                            const ctx = canvas.getContext('2d');
-                            ctx.font = '900 65px "Segoe UI", system-ui, sans-serif';
-                            ctx.fillStyle = textColor;
-                            ctx.textAlign = 'center';
-                            ctx.textBaseline = 'middle';
-                            ctx.fillText(text, canvas.width / 2, canvas.height / 2);
-                            const tex = new THREE.CanvasTexture(canvas);
-                            const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
-                            let planeW = w * 0.9; let planeH = planeW / 4;
-                            if (planeH > d * 0.9) { planeH = d * 0.9; planeW = planeH * 4; }
-                            const mesh = new THREE.Mesh(new THREE.PlaneGeometry(planeW, planeH), mat);
-                            mesh.rotation.x = -Math.PI / 2;
-                            return mesh;
-                        }
-
-                        const offMat = new THREE.MeshStandardMaterial({ color: 0x64748b, transparent: true, opacity: 0.75, roughness: 0.1, metalness: 0.5 });
-                        data.oficinas.forEach(o => {
-                            const h = o.h || 3.5;
-                            const mesh = new THREE.Mesh(new THREE.BoxGeometry(o.w, h, o.d), offMat);
-                            mesh.position.set(o.x + o.w/2, h/2, -(o.y + o.d/2));
-                            mesh.castShadow = true;
-                            scene.add(mesh);
-                            const lbl = createFloorLabel("OFICINA", o.w, o.d, "#ffffff");
-                            lbl.position.set(o.x + o.w/2, h + 0.05, -(o.y + o.d/2));
-                            scene.add(lbl);
-                        });
-
-                        const stMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.35, side: THREE.DoubleSide });
-                        data.staging.forEach(s => {
-                            const w = s.x2 - s.x1; const d = s.y2 - s.y1;
-                            const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, d), stMat);
-                            mesh.rotation.x = -Math.PI / 2;
-                            mesh.position.set(s.x1 + w/2, 0.03, -(s.y1 + d/2));
-                            scene.add(mesh);
-                            const lbl = createFloorLabel("STAGING", w, d, "#b45309");
-                            lbl.position.set(s.x1 + w/2, 0.05, -(s.y1 + d/2));
-                            scene.add(lbl);
-                        });
-
-                        const doorMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.2 });
-                        data.puertas.forEach(p => {
-                            const w = p.w; const h = 4.5; let x0=0, y0=0, dx=0.3, dy=0.3;
-                            if (p.pared === 'S') { x0 = p.pos + w/2; y0 = 0.15; dx = w; dy = 0.3; }
-                            else if (p.pared === 'N') { x0 = p.pos + w/2; y0 = data.ancho - 0.15; dx = w; dy = 0.3; }
-                            else if (p.pared === 'E') { x0 = data.largo - 0.15; y0 = p.pos + w/2; dx = 0.3; dy = w; }
-                            else if (p.pared === 'O') { x0 = 0.15; y0 = p.pos + w/2; dx = 0.3; dy = w; }
-                            const frameMesh = new THREE.Mesh(new THREE.BoxGeometry(dx, h, dy), doorMat);
-                            frameMesh.position.set(x0, h/2, -y0);
-                            scene.add(frameMesh);
-                        });
-
-                        const rackPostMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3, metalness: 0.8 });
-                        const beamMat = new THREE.MeshStandardMaterial({ color: 0xe67e22, roughness: 0.4, metalness: 0.6 });
-                        const lm = data.l_modulo; const pd = data.pp_d; const hr = Math.max(data.niveles * data.alt_nivel_viga, data.alt_nivel_viga);
-
-                        data.racks.forEach(r => {
-                            const rx = r.x; const ry = r.y; const isV = data.is_vertical;
-                            const postGeo = new THREE.BoxGeometry(0.08, hr, 0.08);
-                            const coords = isV ? [
-                                [ry, rx], [ry + pd - 0.08, rx],
-                                [ry, rx + lm - 0.08], [ry + pd - 0.08, rx + lm - 0.08]
-                            ] : [
-                                [rx, ry], [rx + lm - 0.08, ry],
-                                [rx, ry + pd - 0.08], [rx + lm - 0.08, ry + pd - 0.08]
-                            ];
-
-                            coords.forEach(pt => {
-                                const post = new THREE.Mesh(postGeo, rackPostMat);
-                                post.position.set(pt[0] + 0.04, hr / 2, -(pt[1] + 0.04));
-                                post.castShadow = true;
-                                scene.add(post);
-                            });
-
-                            for (let n = 1; n <= data.niveles; n++) {
-                                const zv = n * data.alt_nivel_viga - data.viga_h;
-                                if (!isV) {
-                                    const b1 = new THREE.Mesh(new THREE.BoxGeometry(lm - 0.16, data.viga_h, 0.05), beamMat);
-                                    b1.position.set(rx + lm / 2, zv, -(ry + 0.025));
-                                    scene.add(b1);
-                                    const b2 = new THREE.Mesh(new THREE.BoxGeometry(lm - 0.16, data.viga_h, 0.05), beamMat);
-                                    b2.position.set(rx + lm / 2, zv, -(ry + pd - 0.025));
-                                    scene.add(b2);
-                                } else {
-                                    const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.05, data.viga_h, lm - 0.16), beamMat);
-                                    b1.position.set(ry + 0.025, zv, -(rx + lm / 2));
-                                    scene.add(b1);
-                                    const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, data.viga_h, lm - 0.16), beamMat);
-                                    b2.position.set(ry + pd - 0.025, zv, -(rx + lm / 2));
-                                    scene.add(b2);
-                                }
-                            }
-                        });
-
-                        let meshesInteractivos = [];
-                        const colMapABC = { 'A': 0xef4444, 'B': 0xf59e0b, 'C': 0x3b82f6 };
-                        const colMapXYZ = {
-                            'AX': 0x900C3F, 'AY': 0xC70039, 'AZ': 0xFF5733,
-                            'BX': 0xE67E22, 'BY': 0xF39C12, 'BZ': 0xF1C40F,
-                            'CX': 0x2E86C1, 'CY': 0x3498DB, 'CZ': 0x85C1E9
-                        };
-
-                        data.slots.forEach(s => {
-                            if (s.ocupado) {
-                                let colHex = colMapABC[s.abc] || 0x3b82f6;
-                                if (modoVista === '9 Zonas (ABC-XYZ)') {
-                                    colHex = colMapXYZ[s.abc_xyz] || colHex;
-                                }
-
-                                let opacidad = 1.0;
-                                let colorFinal = colHex;
-                                
-                                if (s.es_mixto) {
-                                    colorFinal = 0x8b5cf6; // Morado para Pallets Mixtos
-                                }
-                                
-                                if (data.hay_filtro && !s.destacado) {
-                                    opacidad = 0.10;
-                                    colorFinal = 0x94a3b8;
-                                } else if (data.hay_filtro && s.destacado) {
-                                    colHex = 0x22c55e;
-                                    colorFinal = colHex;
-                                }
-
-                                const isV = data.is_vertical;
-                                const px = isV ? s.y + 0.05 : s.x;
-                                const py = isV ? s.x + 0.05 : s.y + 0.05;
-                                const pW = isV ? data.pp_d - 0.1 : data.ap_w;
-                                const pD = isV ? data.ap_w : data.pp_d - 0.1;
-
-                                const pbMat = new THREE.MeshStandardMaterial({ color: 0xb88252, roughness: 0.8, transparent: opacidad < 1, opacity: opacidad });
-                                const pBaseMesh = new THREE.Mesh(new THREE.BoxGeometry(pW, 0.12, pD), pbMat);
-                                pBaseMesh.position.set(px + pW/2, s.z + 0.06, -(py + pD/2));
-                                if (opacidad === 1) { pBaseMesh.castShadow = true; pBaseMesh.receiveShadow = true; }
-                                scene.add(pBaseMesh);
-
-                                const h = Math.max(0.3, s.alt_p - 0.12);
-                                const cargoMat = new THREE.MeshStandardMaterial({ color: colorFinal, roughness: 0.5, transparent: opacidad < 1, opacity: opacidad });
-                                let cargoMesh;
-
-                                if (s.es_cilindro) {
-                                    const radius = Math.min(pW, pD) / 2.2;
-                                    cargoMesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, h, 16), cargoMat);
-                                    cargoMesh.position.set(px + pW/2, s.z + 0.12 + h/2, -(py + pD/2));
-                                } else {
-                                    cargoMesh = new THREE.Mesh(new THREE.BoxGeometry(pW - 0.05, h, pD - 0.05), cargoMat);
-                                    cargoMesh.position.set(px + pW/2, s.z + 0.12 + h/2, -(py + pD/2));
-                                }
-
-                                if (opacidad === 1) { cargoMesh.castShadow = true; cargoMesh.receiveShadow = true; }
-                                
-                                cargoMesh.userData = { id: s.id, sku: s.sku, letra: s.letra, modulo: s.modulo, nivel: s.nivel, zona: modoVista === '9 Zonas (ABC-XYZ)' ? s.abc_xyz : s.abc, alt: s.alt_p, es_mixto: s.es_mixto };
-                                meshesInteractivos.push(cargoMesh);
-                                scene.add(cargoMesh);
-                            }
-                        });
-
-                        const raycaster = new THREE.Raycaster();
-                        const mouse = new THREE.Vector2();
-
-                        container.addEventListener('mousemove', (event) => {
-                            const rect = container.getBoundingClientRect();
-                            mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-                            mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-                            
-                            raycaster.setFromCamera(mouse, camera);
-                            const intersects = raycaster.intersectObjects(meshesInteractivos);
-                            
-                            if (intersects.length > 0) {
-                                const d = intersects[0].object.userData;
-                                tooltip.style.display = 'block';
-                                tooltip.style.left = (event.clientX + 15) + 'px';
-                                tooltip.style.top = (event.clientY + 15) + 'px';
-                                const mixBadge = d.es_mixto ? '<span style="background:#8b5cf6; color:white; padding:2px 6px; border-radius:4px; font-size:10px;">PALLET MIXTO</span><br>' : '';
-                                tooltip.innerHTML = `<span style="color:#38bdf8; font-weight:bold;">📍 POSICIÓN: ${d.id}</span><hr style="margin:5px 0; border-color:#334155;">${mixBadge}<b style="color:#cbd5e1;">📦 SKU:</b> <span style="color:#fff">${d.sku}</span><br><b style="color:#cbd5e1;">🏷️ Pasillo:</b> ${d.letra} | <b style="color:#cbd5e1;">Módulo:</b> ${d.modulo} | <b style="color:#cbd5e1;">Nivel:</b> ${d.nivel}<br><b style="color:#cbd5e1;">🎨 Zona:</b> ${d.zona}<br><b style="color:#cbd5e1;">📏 Alto Carga:</b> ${d.alt.toFixed(2)} m`;
-                                document.body.style.cursor = 'pointer';
-                            } else {
-                                tooltip.style.display = 'none';
-                                document.body.style.cursor = 'default';
-                            }
-                        });
-
-                        function animate() {
-                            requestAnimationFrame(animate);
-                            controls.update();
-                            renderer.render(scene, camera);
-                        }
-                        animate();
-                    </script>
-                </body>
-                </html>
-                """
-                html_final = html_template.replace("__DATOS_JSON__", json_data).replace("__MODO_VISTA__", st.session_state.modo_vista_color)
-                components.html(html_final, height=860)
+            with st.expander("📋 Ver Secuencia Paso a Paso de Estiba de esta Unidad"):
+                df_sec = pd.DataFrame([{
+                    "Orden Carga": idx_o, "Equipo": cam_activo["corto"], "SKU": it["sku"], "Nivel": f"Nivel {it['nivel_estiba']}",
+                    "Pos X (m)": round(it["x"], 2), "Pos Y (m)": round(it["y"], 2), "Base Z (m)": round(it["z"], 2),
+                    "Dimensiones (LxAxH)": f"{it['dx']:.2f} x {it['dy']:.2f} x {it['dz']:.2f} m", "Peso (kg)": round(it["peso"], 1)
+                } for idx_o, it in enumerate(cam_activo["items"], 1)])
+                st.dataframe(df_sec, use_container_width=True)
 
 def mostrar_analytics():
     st.title("📊 Analytics & Reportería Ejecutivo")
     if st.session_state.df_resultados is None:
-        st.error("⚠️ Para visualizar el Dashboard de Analytics, primero debes cargar tu base de datos en el módulo 'Cubicadora WMS'.")
+        st.error("⚠️ Carga primero tu base de datos en 'Cubicadora WMS'.")
         return
 
     df_res, MAPA = st.session_state.df_resultados.copy(), st.session_state.mapa_columnas
-    
-    # Aplicar Filtro de Bodega Global
-    if getattr(st.session_state, 'bodegas_sel', []):
+    if getattr(st.session_state, 'bodegas_sel', []) and MAPA.get('bodega') in df_res.columns:
         df_res = df_res[df_res[MAPA['bodega']].isin(st.session_state.bodegas_sel)]
-    
+
     escenario_stock = st.session_state.get("tipo_stock", "Stock Promedio")
     key_stock_eval = "stock_maximo" if escenario_stock == "Stock Máximo" else "stock_promedio"
     col_stock_val = MAPA.get(key_stock_eval, MAPA.get("stock", df_res.columns[0]))
     if col_stock_val not in df_res.columns: col_stock_val = MAPA.get("stock", df_res.columns[0])
-    
     df_res['Stock_Num'] = pd.to_numeric(df_res[col_stock_val], errors='coerce').fillna(0)
-    
+
     metrics_excel = [calcular_metricas_dinamicas(row, MAPA, "EXCEL") for _, row in df_res.iterrows()]
     metrics_opt = [calcular_metricas_dinamicas(row, MAPA, "OPTIMO") for _, row in df_res.iterrows()]
+    df_res['Pallets_Req_Excel'] = [m['Pallets'] for m in metrics_excel]
+    df_res['Pallets_Req_Optimo'] = [m['Pallets'] for m in metrics_opt]
+    df_res['Ocupacion_Ult_Pct'] = [m['Ocupacion_Ultimo'] for m in metrics_excel]
+    df_res['Estado_Simple'] = [clasificar_estado_simple(m['Estado']) for m in metrics_excel]
 
-    df_res['Pallets_Req_Excel'], df_res['Pallets_Req_Optimo'] = [m['Pallets'] for m in metrics_excel], [m['Pallets'] for m in metrics_opt]
-    df_res['Ocupacion_Ult_Pct'], df_res['Estado_Sku'] = [m['Ocupacion_Ultimo'] for m in metrics_excel], [m['Estado'] for m in metrics_excel]
-
-    if MAPA.get('is_opt_report'): df_res['Volumen_Total_M3'] = 0
+    if MAPA.get('is_opt_report') or not MAPA.get('largo'): df_res['Volumen_Total_M3'] = 0
     else: df_res['Volumen_Total_M3'] = (pd.to_numeric(df_res[MAPA['largo']], errors='coerce').fillna(0)/100) * (pd.to_numeric(df_res[MAPA['ancho']], errors='coerce').fillna(0)/100) * (pd.to_numeric(df_res[MAPA['alto']], errors='coerce').fillna(0)/100) * df_res['Stock_Num']
 
     tot_pal_ex, tot_pal_op = df_res['Pallets_Req_Excel'].sum(), df_res['Pallets_Req_Optimo'].sum()
     ahorro = tot_pal_ex - tot_pal_op
     pct_ahorro = (ahorro / tot_pal_ex * 100) if tot_pal_ex > 0 else 0
     vol_tot = df_res['Volumen_Total_M3'].sum()
-    num_alertas = sum(1 for m in metrics_excel if "EXCEL" in m["Estado"] or "PELIGRO" in m["Estado"] or "REVISAR" in m["Estado"])
-
-    cap_bod = st.session_state.kpi_layout_capacidad
-    pal_ub = st.session_state.kpi_layout_ubicados
+    num_alertas = sum(1 for m in metrics_excel if any(k in m["Estado"] for k in ("EXCEL", "PELIGRO", "REVISAR")))
+    cap_bod, pal_ub = st.session_state.kpi_layout_capacidad, st.session_state.kpi_layout_ubicados
     pct_oc = (pal_ub / cap_bod * 100) if cap_bod > 0 else 0.0
 
     st.markdown(f"### 📈 Indicadores Macro de Almacenamiento ({escenario_stock})")
@@ -1383,174 +1550,128 @@ def mostrar_analytics():
     m2.metric("🏗️ Pallets Excel", f"{tot_pal_ex:,} pal")
     m3.metric("🎯 Pallets Óptimo", f"{tot_pal_op:,} pal", delta=f"{-ahorro:,} pal ({pct_ahorro:.1f}%)", delta_color="inverse")
     m4.metric("🏛️ Ocupación Bodega", f"{pct_oc:.1f}%" if cap_bod > 0 else "N/D", delta=f"{pal_ub:,}/{cap_bod:,} Slots" if cap_bod > 0 else "Generar Layout")
-    m5.metric("🚨 SKUs Alertas", f"{num_alertas} SKUs", delta="Atención Requerida" if num_alertas > 0 else "Todo OK", delta_color="off")
+    m5.metric("🚨 SKUs Alertas", f"{num_alertas} SKUs")
+
+    if st.session_state.res_transporte and st.session_state.res_transporte.get("camiones"):
+        st.info(f"🚛 **Última Flota Calculada en TMS:** {st.session_state.res_transporte['resumen_frase']}")
 
     st.markdown("---")
     g1, g2 = st.columns(2)
     with g1:
         st.markdown("#### 🍩 Distribución de SKUs por Formato")
         formato_col = MAPA['formato'] if not MAPA.get('is_opt_report') else 'Formato'
-        if formato_col in df_res.columns:
-            df_f = df_res[formato_col].value_counts().reset_index()
-            df_f.columns = ['Formato', 'Cantidad']
-            st.plotly_chart(px.pie(df_f, values='Cantidad', names='Formato', hole=0.4, color_discrete_sequence=px.colors.qualitative.Bold).update_layout(margin=dict(l=20, r=20, t=30, b=20), height=350), use_container_width=True)
+        if formato_col and formato_col in df_res.columns:
+            df_fmt = df_res[formato_col].value_counts().reset_index()
+            df_fmt.columns = ['Formato', 'Cantidad']
+            st.plotly_chart(px.pie(df_fmt, values='Cantidad', names='Formato', hole=0.4, color_discrete_sequence=px.colors.qualitative.Bold).update_layout(height=350), use_container_width=True)
     with g2:
         st.markdown("#### 📊 Top 10 SKUs por Pallets Requeridos")
-        st.plotly_chart(px.bar(df_res.sort_values(by='Pallets_Req_Excel', ascending=False).head(10), x='Pallets_Req_Excel', y=MAPA['sku'], orientation='h', text='Pallets_Req_Excel', color='Pallets_Req_Excel', color_continuous_scale='Blues').update_layout(yaxis=dict(autorange="reversed"), margin=dict(l=20, r=20, t=30, b=20), height=350, showlegend=False), use_container_width=True)
+        st.plotly_chart(px.bar(df_res.sort_values(by='Pallets_Req_Excel', ascending=False).head(10), x='Pallets_Req_Excel', y=MAPA['sku'], orientation='h', text='Pallets_Req_Excel', color='Pallets_Req_Excel', color_continuous_scale='Blues').update_layout(yaxis=dict(autorange="reversed"), height=350, showlegend=False), use_container_width=True)
 
-    st.markdown("---")
     g3, g4 = st.columns(2)
     with g3:
         st.markdown("#### 📉 Comparativa de Pallets: Excel vs. Óptimo (Top 15)")
-        df_comp = df_res.head(15)
+        df_comp = df_res.sort_values(by='Pallets_Req_Excel', ascending=False).head(15)
         fig_comp = go.Figure()
         fig_comp.add_trace(go.Bar(x=df_comp[MAPA['sku']], y=df_comp['Pallets_Req_Excel'], name='Excel (Manual)', marker_color='#3b82f6'))
         fig_comp.add_trace(go.Bar(x=df_comp[MAPA['sku']], y=df_comp['Pallets_Req_Optimo'], name='Óptimo Algorítmico', marker_color='#10b981'))
-        fig_comp.update_layout(barmode='group', margin=dict(l=20, r=20, t=30, b=20), height=350, legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
+        fig_comp.update_layout(barmode='group', height=350)
         st.plotly_chart(fig_comp, use_container_width=True)
     with g4:
         st.markdown("#### ⚖️ Matriz Peso por Pallet vs. Ocupación")
         df_res['Peso_Pallet_Kg'] = [m['Peso_Pallet'] for m in metrics_excel]
-        fig_scatter = px.scatter(df_res, x='Ocupacion_Ult_Pct', y='Peso_Pallet_Kg', size='Stock_Num', color='Estado_Sku', hover_name=MAPA['sku'], labels={'Ocupacion_Ult_Pct': '% Ocupación Último Pallet', 'Peso_Pallet_Kg': 'Peso Total Pallet (kg)'}, color_discrete_map={"✅ OK": "#10b981", "❌ SIN STOCK": "#64748b", "⚠️ REVISAR DATOS": "#f59e0b", "🚨 SOBREPESO (>1200kg)": "#ef4444"})
+        fig_scatter = px.scatter(df_res, x='Ocupacion_Ult_Pct', y='Peso_Pallet_Kg', size='Stock_Num', color='Estado_Simple', hover_name=MAPA['sku'], color_discrete_map={"✅ OK": "#10b981", "❌ SIN STOCK": "#64748b", "⚠️ REVISAR DATOS": "#f59e0b", "🔄 OPTIMIZABLE": "#3b82f6", "🚨 SOBREPESO (>1200kg)": "#ef4444"})
         fig_scatter.add_hline(y=MAX_PESO_PALLET, line_dash="dash", line_color="red", annotation_text="Límite Peso (1200kg)")
-        fig_scatter.update_layout(margin=dict(l=20, r=20, t=30, b=20), height=350)
+        fig_scatter.update_layout(height=350)
         st.plotly_chart(fig_scatter, use_container_width=True)
 
 def mostrar_inbound():
     st.title("📥 Entrada de Mercadería (Inbound)")
-    st.info("Módulo táctico para la gestión inteligente de andenes, asignación de recepción y priorización de descarga.")
-    
     if st.session_state.df_resultados is None:
-        st.warning("⚠️ Debes cargar la base de datos en la Cubicadora para operar este módulo.")
+        st.warning("⚠️ Carga primero la base de datos en la Cubicadora.")
         return
-        
-    df_res = st.session_state.df_resultados
-    mapa = st.session_state.mapa_columnas
-    
-    if getattr(st.session_state, 'bodegas_sel', []):
+    df_res, mapa = st.session_state.df_resultados, st.session_state.mapa_columnas
+    if getattr(st.session_state, 'bodegas_sel', []) and mapa.get('bodega') in df_res.columns:
         df_res = df_res[df_res[mapa['bodega']].isin(st.session_state.bodegas_sel)]
-        
     skus_disponibles = df_res[mapa['sku']].astype(str).unique().tolist()
-    
+
     col1, col2 = st.columns([1, 2])
-    
     with col1:
-        st.markdown("<div style='background:white; padding:20px; border-radius:10px; border:1px solid #e2e8f0;'>", unsafe_allow_html=True)
-        st.markdown("#### 🚛 Registro de ASN (Advanced Shipping Notice)")
+        st.markdown("#### 🚛 Registro de ASN")
         sku_in = st.selectbox("1. Seleccionar SKU recibido:", skus_disponibles)
         prov_in = st.text_input("2. Proveedor / Origen:", value="Proveedor Genérico")
         cant_in = st.number_input("3. Unidades Totales Recibidas:", min_value=1, value=100)
-        
         fila_sku = df_res[df_res[mapa['sku']].astype(str) == sku_in].iloc[0]
-        cap_optima = int(fila_sku.get("Capacidad_Optima", 1)) if mapa.get("is_opt_report") else precalcular_fila(fila_sku, mapa)["Capacidad_Optima"]
-        cap_optima = max(cap_optima, 1)
-        
+        cap_optima = max(int(fila_sku.get("Capacidad_Optima", 1)), 1)
         pallets_gen = int(math.ceil(cant_in / cap_optima))
-        es_crossdock = False
-        
         escenario = st.session_state.get("tipo_stock", "Stock Promedio")
-        key_stock = "stock_maximo" if escenario == "Stock Máximo" else "stock_promedio"
-        col_stock = mapa.get(key_stock, mapa.get("stock", "Stock"))
-        
-        stock_actual = float(fila_sku.get(col_stock, 0))
-        if stock_actual <= 0: es_crossdock = True
-
-        st.markdown("---")
+        col_stock = mapa.get("stock_maximo" if escenario == "Stock Máximo" else "stock_promedio", mapa.get("stock", "Stock"))
+        es_crossdock = a_float(fila_sku.get(col_stock, 0), 0) <= 0
         st.markdown(f"**📦 Pallets a generar:** `{pallets_gen}` pallets físicos.")
-        if es_crossdock:
-            st.error("🚨 ALERTA CROSS-DOCKING: Este SKU no tiene stock en bodega. Priorizar envío directo a Staging de Salida.")
-            
+        if es_crossdock: st.error("🚨 ALERTA CROSS-DOCKING: Sin stock actual en bodega. Enviar directo a Staging Out.")
         if st.button("📥 Confirmar Ingreso", type="primary", use_container_width=True):
-            nueva_entrada = pd.DataFrame([{
-                "Fecha": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M"),
-                "Proveedor": prov_in,
-                "SKU": sku_in,
-                "Unidades": cant_in,
-                "Pallets_Generados": pallets_gen,
-                "Ubicacion_Sugerida": "STAGING OUT" if es_crossdock else "RACK PENDIENTE",
-                "Estado": "Recibido"
-            }])
+            nueva_entrada = pd.DataFrame([{"Fecha": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M"), "Proveedor": prov_in, "SKU": sku_in, "Unidades": cant_in, "Pallets_Generados": pallets_gen, "Ubicacion_Sugerida": "STAGING OUT" if es_crossdock else "RACK PENDIENTE", "Estado": "Recibido"}])
             st.session_state.historial_inbound = pd.concat([st.session_state.historial_inbound, nueva_entrada], ignore_index=True)
-            st.success("✅ Mercadería registrada correctamente en andén.")
-        st.markdown("</div>", unsafe_allow_html=True)
+            st.success("✅ Mercadería registrada en andén.")
 
     with col2:
-        st.markdown("#### 📋 Historial de Entradas Recientes (Andén)")
+        st.markdown("#### 📋 Historial de Entradas Recientes")
         if not st.session_state.historial_inbound.empty:
             st.dataframe(st.session_state.historial_inbound, use_container_width=True)
-            
-            st.markdown("#### 🤖 Asignador Automático (Put-Away)")
-            if st.session_state.res_layout_actual is not None:
-                if st.button("🔍 Escanear Layout y Sugerir Ubicaciones", use_container_width=True):
-                    st.info("Buscando posiciones vacías según rotación ABC en el Gemelo Digital...")
-                    alm = st.session_state.res_layout_actual['almacen']
-                    vacios = [s for s in alm if not s['ocupado']]
-                    if vacios:
-                        st.success(f"Se encontraron {len(vacios)} posiciones vacías. Sugiriendo ubicación óptima: **{vacios[0]['id_posicion']}**")
-                    else:
-                        st.error("Bodega al 100% de capacidad. No hay posiciones disponibles.")
-            else:
-                st.warning("⚠️ Debes generar el Layout de Bodega primero para habilitar el algoritmo de Put-Away.")
+            if st.session_state.res_layout_actual is not None and st.button("🔍 Sugerir Ubicación Put-Away", use_container_width=True):
+                vacios = [s for s in st.session_state.res_layout_actual['almacen'] if not s['ocupado']]
+                if vacios: st.success(f"Posición óptima sugerida: **{vacios[0]['id_posicion']}** ({len(vacios)} disponibles)")
+                else: st.error("Bodega al 100% de ocupación.")
         else:
-            st.info("No hay recepciones registradas el día de hoy.")
+            st.info("No hay recepciones registradas.")
 
 def mostrar_outbound():
     st.title("📤 Salida de Mercadería (Outbound)")
-    st.info("Planificación de despacho, consolidación de pedidos por ruta y generación de Olas de Picking.")
-
     if st.session_state.df_resultados is None or st.session_state.res_layout_actual is None:
-        st.warning("⚠️ Debes cargar la base de datos y generar el Layout 3D para operar este módulo.")
+        st.warning("⚠️ Carga la base de datos y genera el Layout 3D primero para habilitar el Picking.")
         return
-
-    df_res = st.session_state.df_resultados
-    mapa = st.session_state.mapa_columnas
     alm = st.session_state.res_layout_actual['almacen']
-    
-    skus_en_bodega = list(set([s['sku'] for s in alm if s['ocupado']]))
+    skus_en_bodega = sorted(list(set([s['sku'] for s in alm if s['ocupado']])))
 
     col1, col2 = st.columns([1, 2])
-
     with col1:
-        st.markdown("<div style='background:white; padding:20px; border-radius:10px; border:1px solid #e2e8f0;'>", unsafe_allow_html=True)
         st.markdown("#### 🛒 Crear Orden de Salida")
         if not skus_en_bodega:
             st.error("No hay SKUs ubicados en el layout.")
         else:
             sku_out = st.selectbox("1. Seleccionar SKU a despachar:", skus_en_bodega)
-            
             posiciones_sku = [s for s in alm if s['ocupado'] and s['sku'] == sku_out]
             max_pallets = len(posiciones_sku)
-            
-            cant_pallets_out = st.number_input(f"2. Pallets a extraer (Máx disponible: {max_pallets}):", min_value=1, max_value=max_pallets if max_pallets > 0 else 1, value=1)
+            cant_pallets_out = st.number_input(f"2. Pallets a extraer (Disp: {max_pallets}):", min_value=1, max_value=max(1, max_pallets), value=1)
             cliente_out = st.text_input("3. Cliente / Ruta:", value="Cliente A - Ruta Centro")
-
             if st.button("📝 Generar Ola de Picking", type="primary", use_container_width=True):
                 rutas = [p['id_posicion'] for p in posiciones_sku[:cant_pallets_out]]
-                nueva_orden = {
-                    "Orden": f"ORD-{len(st.session_state.ordenes_picking)+1:04d}",
-                    "Cliente": cliente_out,
-                    "SKU": sku_out,
-                    "Pallets": cant_pallets_out,
-                    "Ruta_Picking": " -> ".join(rutas),
-                    "Estado": "Pendiente de Extracción"
-                }
-                st.session_state.ordenes_picking.append(nueva_orden)
-                st.success("✅ Orden enviada a los montacargas.")
-        st.markdown("</div>", unsafe_allow_html=True)
+                st.session_state.ordenes_picking.append({"Orden": f"ORD-{len(st.session_state.ordenes_picking)+1:04d}", "Cliente": cliente_out, "SKU": sku_out, "Pallets": cant_pallets_out, "Ruta_Picking": " -> ".join(rutas), "Estado": "Listo para Carga"})
+                st.success("✅ Orden generada.")
 
     with col2:
-        st.markdown("#### 🗺️ Secuencia de Picking Optimizada")
+        st.markdown("#### 🗺️ Secuencia de Picking y Enlace a Transporte")
         if st.session_state.ordenes_picking:
-            df_ordenes = pd.DataFrame(st.session_state.ordenes_picking)
-            st.dataframe(df_ordenes, use_container_width=True)
-            st.markdown("💡 **Nota Operativa:** Al confirmar el Picking, el sistema asume que los montacargas movieron la carga desde los Racks hasta la zona amarilla de STAGING, liberando las posiciones en el Gemelo Digital 3D.")
+            st.dataframe(pd.DataFrame(st.session_state.ordenes_picking), use_container_width=True)
+            co1, co2 = st.columns(2)
+            if co1.button("🚛 Enviar Olas al Cubicador de Transporte", type="primary", use_container_width=True):
+                st.session_state.manifiesto_transporte = [{"SKU": o["SKU"], "Pallets": o["Pallets"], "Largo_m": 1.20, "Ancho_m": 1.00, "Alto_m": 1.45, "Peso_Unit_kg": 650.0, "Apilable": True, "Cilindrico": False} for o in st.session_state.ordenes_picking]
+                st.session_state.menu_seleccion = "🚛 Cubicador Transporte"
+                st.rerun()
+            if co2.button("🗑️ Limpiar Órdenes", use_container_width=True):
+                st.session_state.ordenes_picking = []
+                st.rerun()
         else:
             st.info("No hay órdenes de salida pendientes.")
 
+# ============================================================
+# 6. SIDEBAR GLOBAL Y ENRUTAMIENTO
+# ============================================================
 menu_opciones = [
     "🏠 Portada Principal",
     "📦 Cubicadora WMS",
     "🏗️ Layout de Bodega",
+    "🚛 Cubicador Transporte",
     "📊 Analytics & Reportería",
     "📥 Entrada Mercadería",
     "📤 Salida Mercadería",
@@ -1559,43 +1680,28 @@ menu_opciones = [
 if st.session_state.menu_seleccion not in menu_opciones:
     st.session_state.menu_seleccion = menu_opciones[0]
 
-# ============================================================
-# SIDEBAR GLOBAL (Aplica a todas las pestañas)
-# ============================================================
 st.session_state.menu_seleccion = st.sidebar.radio("Navegación", menu_opciones, index=menu_opciones.index(st.session_state.menu_seleccion))
-
 st.sidebar.markdown("---")
-st.session_state.tipo_stock = st.sidebar.radio(
-    "📊 Escenario de Stock a evaluar:",
-    ["Stock Promedio", "Stock Máximo"],
-    index=["Stock Promedio", "Stock Máximo"].index(st.session_state.get("tipo_stock", "Stock Promedio"))
-)
+st.session_state.tipo_stock = st.sidebar.radio("📊 Escenario de Stock a evaluar:", ["Stock Promedio", "Stock Máximo"], index=["Stock Promedio", "Stock Máximo"].index(st.session_state.get("tipo_stock", "Stock Promedio")))
 
-st.sidebar.markdown("---")
-# FILTRO GLOBAL BODEGA EN SIDEBAR
 if st.session_state.df_resultados is not None:
     mapa = st.session_state.mapa_columnas
     df_all = st.session_state.df_resultados
     col_bod = mapa.get('bodega') if mapa and mapa.get('bodega') else 'Bodega'
     if col_bod in df_all.columns:
-        opciones_bodega = sorted([str(x) for x in df_all[col_bod].unique() if pd.notna(x) and str(x) != 'nan' and str(x) != 'N/D'])
+        opciones_bodega = sorted([str(x) for x in df_all[col_bod].unique() if pd.notna(x) and str(x) not in ('nan', 'N/D')])
         if opciones_bodega:
-            valid_sel = [b for b in st.session_state.get('bodegas_sel', []) if b in opciones_bodega]
-            if not st.session_state.get('bodegas_sel') and not valid_sel:
-                st.session_state.bodegas_sel = opciones_bodega
-            st.session_state.bodegas_sel = st.sidebar.multiselect(
-                "🏭 Filtrar por Bodega:",
-                options=opciones_bodega,
-                default=st.session_state.bodegas_sel
-            )
+            st.sidebar.markdown("---")
+            valid_sel = [b for b in st.session_state.get('bodegas_sel', []) if b in opciones_bodega] or opciones_bodega
+            st.session_state.bodegas_sel = st.sidebar.multiselect("🏭 Filtrar por Bodega:", options=opciones_bodega, default=valid_sel)
 
 st.sidebar.markdown("---")
-st.sidebar.caption("WMS Analytics Hub v8.9 • Dev Branch")
+st.sidebar.caption("WMS & TMS Analytics Hub v9.8 • AI Fleet Optimizer")
 
 if st.session_state.menu_seleccion == "🏠 Portada Principal": mostrar_portada()
 elif st.session_state.menu_seleccion == "📦 Cubicadora WMS": mostrar_cubicadora()
 elif st.session_state.menu_seleccion == "🏗️ Layout de Bodega": mostrar_layout()
+elif st.session_state.menu_seleccion == "🚛 Cubicador Transporte": mostrar_transporte()
 elif st.session_state.menu_seleccion == "📊 Analytics & Reportería": mostrar_analytics()
 elif st.session_state.menu_seleccion == "📥 Entrada Mercadería": mostrar_inbound()
 elif st.session_state.menu_seleccion == "📤 Salida Mercadería": mostrar_outbound()
-
