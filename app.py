@@ -2049,4 +2049,3 @@ elif st.session_state.menu_seleccion == "📥 Entrada Mercadería": mostrar_inbo
 elif st.session_state.menu_seleccion == "📤 Salida Mercadería": mostrar_outbound()
 elif st.session_state.menu_seleccion == "🚛 Cubicador Transporte": mostrar_transporte()
 elif st.session_state.menu_seleccion == "📊 Analytics & Reportería": mostrar_analytics()
-Se procesó y analizó mediante código
