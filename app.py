@@ -1510,64 +1510,370 @@ def mostrar_layout():
         fig_2d.update_layout(title="Plano CAD 2D del Centro de Distribución", xaxis=dict(title="Largo (m)", range=[-3, l_m + 3], zeroline=False), yaxis=dict(title="Ancho (m)", range=[-3, a_m + 3], zeroline=False, scaleanchor="x", scaleratio=1), height=620, margin=dict(l=20, r=20, t=50, b=20), plot_bgcolor="#ffffff")
         st.plotly_chart(fig_2d, use_container_width=True)
 
-        if st.toggle("🧊 Cargar Gemelo Digital 3D HD (Three.js WebGL)"):
+        if st.toggle("🧊 Cargar Gemelo Digital 3D HD (Three.js WebGL)", value=True):
             datos_bodega = {
                 "largo": l_m, "ancho": a_m, "alto": st.session_state.alt_bod, "is_vertical": res['is_vertical'],
                 "l_modulo": res["l_modulo"], "pp_d": res["pp_d"], "t_marco": res["t_marco"],
                 "niveles": res["niveles"], "alt_nivel_viga": res["alt_nivel_viga"], "viga_h": res["viga_h"], "ap_w": res["ap_w"],
                 "slots": [{"id": s["id_posicion"], "x": s["x_pal"], "y": s["y"], "z": s["z"], "sku": s.get("sku", ""), "abc": s.get("abc", "C"), "abc_xyz": s.get("abc_xyz", "CZ"), "ocupado": s["ocupado"], "es_cilindro": s.get("es_cilindro", False), "alt_p": s.get("alt_p", 1.2), "es_mixto": s.get("es_mixto", False), "destacado": True if not skus_b else (s.get("sku", "").upper() in skus_b), "letra": s["letra_pasillo"], "modulo": s["modulo"], "nivel": s["nivel"]} for s in res["almacen"] if s["ocupado"]],
-                "racks": [{"x": m["x"], "y": m["y"]} for m in res["modulos_list"]],
+                "racks": [{"x": m["x"], "y": m["y"], "bloqueado": m.get("bloqueado", False)} for m in res["modulos_list"]],
                 "pilares": res["pilares_reales"], "oficinas": res["oficinas"], "staging": res["staging"], "puertas": puertas,
                 "hay_filtro": len(skus_b) > 0, "forma_pilar": res.get("forma_pilar", "Cuadrado / Rectangular"),
                 "pilar_largo": res.get("pilar_largo", 0.5), "pilar_ancho": res.get("pilar_ancho", 0.5)
             }
-            html_3d = """<!DOCTYPE html><html><head><style>body{margin:0;overflow:hidden;background:#0f172a;font-family:system-ui,sans-serif;}#c{width:100%;height:780px;position:relative;}#info{position:absolute;top:12px;left:12px;color:#fff;background:rgba(15,23,42,0.88);padding:10px 15px;border-radius:8px;border:1px solid #334155;font-size:12px;z-index:10;}#tt{position:absolute;background:rgba(15,23,42,0.95);color:#fff;padding:10px;border-radius:6px;pointer-events:none;display:none;z-index:20;font-size:12px;border:1px solid #38bdf8;}</style><script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script><script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script></head><body><div id="c"><div id="info">✨ <b>Gemelo Digital WebGL</b> | Clic Izq: Rotar | Der: Mover | Rueda: Zoom</div><div id="tt"></div></div><script>
-            const data = __DATOS__; const modoVista = "__MODO__"; const cont = document.getElementById('c'); const tt = document.getElementById('tt');
-            const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0f172a);
-            const camera = new THREE.PerspectiveCamera(45, cont.clientWidth / 780, 0.5, 1000);
-            camera.position.set(data.largo/2, Math.max(data.largo,data.ancho)*0.85, data.ancho*0.8);
-            const renderer = new THREE.WebGLRenderer({antialias:true}); renderer.setSize(cont.clientWidth, 780); cont.appendChild(renderer.domElement);
-            const controls = new THREE.OrbitControls(camera, renderer.domElement); controls.target.set(data.largo/2, 0, -data.ancho/2); controls.update();
-            scene.add(new THREE.AmbientLight(0xffffff, 0.7)); const dl = new THREE.DirectionalLight(0xffffff, 0.8); dl.position.set(data.largo/2, 40, -data.ancho/2); scene.add(dl);
-            const floor = new THREE.Mesh(new THREE.PlaneGeometry(data.largo+16, data.ancho+16), new THREE.MeshStandardMaterial({color:0x1e293b})); floor.rotation.x = -Math.PI/2; floor.position.set(data.largo/2, -0.02, -data.ancho/2); scene.add(floor);
-            const pilMat = new THREE.MeshStandardMaterial({color:0xdc2626});
-            data.pilares.forEach(p => { let m = data.forma_pilar==='Circular' ? new THREE.Mesh(new THREE.CylinderGeometry(data.pilar_largo/2,data.pilar_largo/2,data.alto,14),pilMat) : new THREE.Mesh(new THREE.BoxGeometry(data.pilar_largo,data.alto,data.pilar_ancho),pilMat); m.position.set(p[0],data.alto/2,-p[1]); scene.add(m); });
-            data.oficinas.forEach(o => { const h=o.h||3.5; const m=new THREE.Mesh(new THREE.BoxGeometry(o.w,h,o.d),new THREE.MeshStandardMaterial({color:0x64748b,transparent:true,opacity:0.75})); m.position.set(o.x+o.w/2,h/2,-(o.y+o.d/2)); scene.add(m); });
-            const postMat = new THREE.MeshStandardMaterial({color:0x0f172a}); const beamMat = new THREE.MeshStandardMaterial({color:0xe67e22});
-            const lm = data.l_modulo, pd = data.pp_d, hr = Math.max(data.niveles*data.alt_nivel_viga, data.alt_nivel_viga);
-            const postGeo = new THREE.BoxGeometry(0.08, hr, 0.08);
-            const beamGeoH = new THREE.BoxGeometry(lm-0.16, data.viga_h, 0.05); const beamGeoV = new THREE.BoxGeometry(0.05, data.viga_h, lm-0.16);
-            data.racks.forEach(r => {
-                const rx=r.x, ry=r.y, isV=data.is_vertical;
-                const pts = isV ? [[ry,rx],[ry+pd-0.08,rx],[ry,rx+lm-0.08],[ry+pd-0.08,rx+lm-0.08]] : [[rx,ry],[rx+lm-0.08,ry],[rx,ry+pd-0.08],[rx+lm-0.08,ry+pd-0.08]];
-                pts.forEach(pt => { const p=new THREE.Mesh(postGeo,postMat); p.position.set(pt[0]+0.04,hr/2,-(pt[1]+0.04)); scene.add(p); });
-                for(let n=1;n<=data.niveles;n++){ const zv=n*data.alt_nivel_viga-data.viga_h; if(!isV){ const b1=new THREE.Mesh(beamGeoH,beamMat); b1.position.set(rx+lm/2,zv,-(ry+0.025)); scene.add(b1); const b2=new THREE.Mesh(beamGeoH,beamMat); b2.position.set(rx+lm/2,zv,-(ry+pd-0.025)); scene.add(b2); } else { const b1=new THREE.Mesh(beamGeoV,beamMat); b1.position.set(ry+0.025,zv,-(rx+lm/2)); scene.add(b1); const b2=new THREE.Mesh(beamGeoV,beamMat); b2.position.set(ry+pd-0.025,zv,-(rx+lm/2)); scene.add(b2); } }
-            });
-            const colABC={'A':0xef4444,'B':0xf59e0b,'C':0x3b82f6}, colXYZ={'AX':0x900C3F,'AY':0xC70039,'AZ':0xFF5733,'BX':0xE67E22,'BY':0xF39C12,'BZ':0xF1C40F,'CX':0x2E86C1,'CY':0x3498DB,'CZ':0x85C1E9};
-            const interactivos = []; const matCache = {};
-            function getMat(c, op){ const k=c+'_'+op; if(!matCache[k]) matCache[k]=new THREE.MeshStandardMaterial({color:c,transparent:op<1,opacity:op}); return matCache[k]; }
-            const isV = data.is_vertical; const pW = isV ? pd-0.1 : data.ap_w; const pD = isV ? data.ap_w : pd-0.1; const palGeo = new THREE.BoxGeometry(pW, 0.12, pD);
-            data.slots.forEach(s => {
-                let c = modoVista==='9 Zonas (ABC-XYZ)' ? (colXYZ[s.abc_xyz]||0x3b82f6) : (colABC[s.abc]||0x3b82f6);
-                if(s.es_mixto) c = 0x8b5cf6;
-                let op = 1.0; if(data.hay_filtro && !s.destacado){ op=0.12; c=0x94a3b8; } else if(data.hay_filtro && s.destacado){ c=0x22c55e; }
-                const px = isV ? s.y+0.05 : s.x; const py = isV ? s.x+0.05 : s.y+0.05;
-                const pb = new THREE.Mesh(palGeo, getMat(0xb88252, op)); pb.position.set(px+pW/2, s.z+0.06, -(py+pD/2)); scene.add(pb);
-                const h = Math.max(0.25, s.alt_p-0.12);
-                const cm = s.es_cilindro ? new THREE.Mesh(new THREE.CylinderGeometry(Math.min(pW,pD)/2.2,Math.min(pW,pD)/2.2,h,12), getMat(c,op)) : new THREE.Mesh(new THREE.BoxGeometry(pW-0.05,h,pD-0.05), getMat(c,op));
-                cm.position.set(px+pW/2, s.z+0.12+h/2, -(py+pD/2));
-                cm.userData = s; interactivos.push(cm); scene.add(cm);
-            });
-            const rc = new THREE.Raycaster(); const mouse = new THREE.Vector2();
-            cont.addEventListener('mousemove', e => {
-                const rect = cont.getBoundingClientRect(); mouse.x = ((e.clientX-rect.left)/rect.width)*2-1; mouse.y = -((e.clientY-rect.top)/rect.height)*2+1;
-                rc.setFromCamera(mouse, camera); const hits = rc.intersectObjects(interactivos);
-                if(hits.length>0){ const d=hits[0].object.userData; tt.style.display='block'; tt.style.left=(e.clientX-rect.left+12)+'px'; tt.style.top=(e.clientY-rect.top+12)+'px'; tt.innerHTML=`<b>📍 ${d.id}</b><br>SKU: ${d.sku}<br>Alto: ${d.alt_p.toFixed(2)}m`; } else { tt.style.display='none'; }
-            });
-            function anim(){ requestAnimationFrame(anim); controls.update(); renderer.render(scene, camera); } anim();
-            </script></body></html>""".replace("__DATOS__", json.dumps(datos_bodega)).replace("__MODO__", st.session_state.modo_vista_color)
-            components.html(html_3d, height=790)
+            html_3d = """<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin: 0; overflow: hidden; background: #0b1120; font-family: 'Segoe UI', system-ui, sans-serif; }
+  #c { width: 100%; height: 800px; position: relative; }
+  #info { position: absolute; top: 12px; left: 12px; color: #f8fafc; background: rgba(15,23,42,0.90); padding: 12px 16px; border-radius: 10px; border: 1px solid #334155; font-size: 12px; z-index: 10; line-height: 1.5; box-shadow: 0 6px 16px rgba(0,0,0,0.45); }
+  #legend { position: absolute; top: 12px; right: 12px; color: #f8fafc; background: rgba(15,23,42,0.90); padding: 12px 16px; border-radius: 10px; border: 1px solid #334155; font-size: 11px; z-index: 10; line-height: 1.6; box-shadow: 0 6px 16px rgba(0,0,0,0.45); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+  .btn-hud { margin-top: 6px; background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+  .btn-hud:hover { background: #0284c7; color: #fff; }
+  #tt { position: absolute; background: rgba(15,23,42,0.96); color: #fff; padding: 10px 14px; border-radius: 8px; pointer-events: none; display: none; z-index: 20; font-size: 12px; border: 1px solid #38bdf8; box-shadow: 0 8px 20px rgba(0,0,0,0.5); line-height: 1.45; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+<div id="c">
+  <div id="info">
+    ✨ <b>Gemelo Digital 3D HD (Arquitectura Completa)</b><br>
+    🖱️ <i>Izq: Rotar | Der: Desplazar | Rueda: Zoom | Hover: Ver SKU</i><br>
+    <button id="toggleWalls" class="btn-hud">🧱 Ocultar / Mostrar Muros Perimetrales</button>
+  </div>
+  <div id="legend">
+    <b>🎨 ZONIFICACIÓN Y ELEMENTOS</b><br>
+    <span class="dot" style="background:#ef4444;"></span>Zona A (Alta Rotación)<br>
+    <span class="dot" style="background:#f59e0b;"></span>Zona B (Media Rotación)<br>
+    <span class="dot" style="background:#3b82f6;"></span>Zona C (Baja Rotación)<br>
+    <span class="dot" style="background:#8b5cf6;"></span>Pallet Mixto (Saldo Consolidado)<br>
+    <span class="dot" style="background:#eab308; border:1px solid #fff;"></span>Portones IN / OUT y Zona Staging<br>
+    <span class="dot" style="background:#94a3b8;"></span>Losa Exacta y Muros Perimetrales
+  </div>
+  <div id="tt"></div>
+</div>
+<script>
+const data = __DATOS__;
+const modoVista = "__MODO__";
+const cont = document.getElementById('c');
+const tt = document.getElementById('tt');
 
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b1120);
+
+const camera = new THREE.PerspectiveCamera(45, cont.clientWidth / 800, 0.5, 1500);
+const maxDim = Math.max(data.largo, data.ancho);
+camera.position.set(data.largo * 0.5, maxDim * 0.92, data.ancho * 0.78);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(cont.clientWidth, 800);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+cont.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(data.largo / 2, data.alto * 0.2, -data.ancho / 2);
+controls.update();
+
+window.addEventListener('resize', () => {
+  if (!cont.clientWidth) return;
+  camera.aspect = cont.clientWidth / 800;
+  camera.updateProjectionMatrix();
+  renderer.setSize(cont.clientWidth, 800);
+});
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+const dl = new THREE.DirectionalLight(0xffffff, 0.85);
+dl.position.set(data.largo * 0.65, 55, -data.ancho * 0.35);
+scene.add(dl);
+
+// 1. PATIO EXTERIOR (ASFALTO OSCURO) VS LOSA EXACTA DE LA BODEGA (CONCRETO INDUSTRIAL CLARO)
+const patio = new THREE.Mesh(
+  new THREE.PlaneGeometry(data.largo + 60, data.ancho + 60),
+  new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 })
+);
+patio.rotation.x = -Math.PI / 2;
+patio.position.set(data.largo / 2, -0.06, -data.ancho / 2);
+scene.add(patio);
+
+// Losa interna exacta (0..data.largo en X, 0..-data.ancho en Z): permite ver al milímetro el rack pegado al muro!
+const losa = new THREE.Mesh(
+  new THREE.BoxGeometry(data.largo, 0.08, data.ancho),
+  new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65, metalness: 0.1 })
+);
+losa.position.set(data.largo / 2, -0.04, -data.ancho / 2);
+scene.add(losa);
+
+// Grilla métrica interna sobre la losa
+const helperGrid = new THREE.GridHelper(Math.max(data.largo, data.ancho), Math.round(Math.max(data.largo, data.ancho) / 2), 0x64748b, 0x475569);
+helperGrid.position.set(data.largo / 2, 0.005, -data.ancho / 2);
+helperGrid.scale.set(data.largo / Math.max(data.largo, data.ancho), 1, data.ancho / Math.max(data.largo, data.ancho));
+scene.add(helperGrid);
+
+// Franja amarilla perimetral de seguridad en el borde exacto de la bodega
+const perimPts = [
+  new THREE.Vector3(0, 0.02, 0),
+  new THREE.Vector3(data.largo, 0.02, 0),
+  new THREE.Vector3(data.largo, 0.02, -data.ancho),
+  new THREE.Vector3(0, 0.02, -data.ancho),
+  new THREE.Vector3(0, 0.02, 0)
+];
+scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(perimPts), new THREE.LineBasicMaterial({ color: 0xfacc15, linewidth: 3 })));
+
+// 2. MUROS PERIMETRALES TRANSLÚCIDOS + ZÓCALO DE HORMIGÓN + VIGA CORONA
+const wallGroup = new THREE.Group();
+const zocaloH = 0.45;
+const zocaloMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5 });
+const wallGlassMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.16, roughness: 0.2, side: THREE.DoubleSide, depthWrite: false });
+const crownMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.5, roughness: 0.4 });
+
+function addWallSegment(cx, cz, lenX, lenZ) {
+  const zoc = new THREE.Mesh(new THREE.BoxGeometry(lenX, zocaloH, lenZ), zocaloMat);
+  zoc.position.set(cx, zocaloH / 2, cz);
+  wallGroup.add(zoc);
+
+  const panelH = Math.max(0.5, data.alto - zocaloH);
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(lenX, panelH, lenZ), wallGlassMat);
+  glass.position.set(cx, zocaloH + panelH / 2, cz);
+  wallGroup.add(glass);
+
+  const crown = new THREE.Mesh(new THREE.BoxGeometry(lenX, 0.14, lenZ), crownMat);
+  crown.position.set(cx, data.alto, cz);
+  wallGroup.add(crown);
+}
+
+const wt = 0.16;
+addWallSegment(data.largo / 2, wt / 2, data.largo + wt * 2, wt);               // Pared Sur (y = 0)
+addWallSegment(data.largo / 2, -data.ancho - wt / 2, data.largo + wt * 2, wt); // Pared Norte (y = ancho)
+addWallSegment(-wt / 2, -data.ancho / 2, wt, data.ancho);                      // Pared Oeste (x = 0)
+addWallSegment(data.largo + wt / 2, -data.ancho / 2, wt, data.ancho);          // Pared Este (x = largo)
+scene.add(wallGroup);
+
+document.getElementById('toggleWalls').addEventListener('click', () => {
+  wallGroup.visible = !wallGroup.visible;
+});
+
+// Función auxiliar para crear letreros nítidos en 3D (Piso, Oficinas y Portones)
+function makeLabelMesh(texto, bgHex, txtHex, wMeters, hMeters, flatOnFloor) {
+  const cvs = document.createElement('canvas');
+  cvs.width = 512; cvs.height = 160;
+  const ctx = cvs.getContext('2d');
+  if (bgHex) {
+    ctx.fillStyle = bgHex;
+    ctx.fillRect(0, 0, cvs.width, cvs.height);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, cvs.width - 8, cvs.height - 8);
+  }
+  ctx.font = '900 68px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = txtHex;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(texto, cvs.width / 2, cvs.height / 2);
+  const tex = new THREE.CanvasTexture(cvs);
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: !flatOnFloor });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(wMeters, hMeters), mat);
+  if (flatOnFloor) mesh.rotation.x = -Math.PI / 2;
+  return mesh;
+}
+
+// 3. ZONAS DE STAGING (AMARILLO DEMARCADO + BORDE + TEXTO EN PISO)
+const stMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false });
+data.staging.forEach(s => {
+  const sw = s.x2 - s.x1;
+  const sd = s.y2 - s.y1;
+  const cx = s.x1 + sw / 2;
+  const cz = -(s.y1 + sd / 2);
+
+  const stPlane = new THREE.Mesh(new THREE.PlaneGeometry(sw, sd), stMat);
+  stPlane.rotation.x = -Math.PI / 2;
+  stPlane.position.set(cx, 0.025, cz);
+  scene.add(stPlane);
+
+  const bPts = [
+    new THREE.Vector3(s.x1, 0.035, -s.y1), new THREE.Vector3(s.x2, 0.035, -s.y1),
+    new THREE.Vector3(s.x2, 0.035, -s.y2), new THREE.Vector3(s.x1, 0.035, -s.y2),
+    new THREE.Vector3(s.x1, 0.035, -s.y1)
+  ];
+  scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(bPts), new THREE.LineBasicMaterial({ color: 0xfde047, linewidth: 2 })));
+
+  const lblW = Math.min(sw * 0.85, 5.0);
+  const lbl = makeLabelMesh("STAGING", null, "#fef08a", lblW, lblW * 0.31, true);
+  lbl.position.set(cx, 0.04, cz);
+  scene.add(lbl);
+});
+
+// 4. PORTONES Y ACCESOS (IN / OUT / PUERTAS EXTRA CON MARCO INDUSTRIAL, CORTINA Y CARTEL)
+const jambMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3, metalness: 0.3 });
+const curtainMat = new THREE.MeshStandardMaterial({ color: 0xfef08a, transparent: true, opacity: 0.55, roughness: 0.4 });
+const rampMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.7 });
+
+data.puertas.forEach(p => {
+  const pw = p.w || 5.0;
+  const ph = Math.min(4.5, data.alto - 0.3);
+  const lblTxt = p.label || "PORTÓN";
+  const badgeBg = lblTxt === "IN" ? "#15803d" : (lblTxt === "OUT" ? "#b91c1c" : "#0369a1");
+
+  const portal = new THREE.Group();
+  // Postes laterales amarillos + dintel superior + cortina metálica semiabierta
+  const postL = new THREE.Mesh(new THREE.BoxGeometry(0.28, ph, 0.36), jambMat);
+  postL.position.set(-pw / 2 + 0.14, ph / 2, 0);
+  const postR = new THREE.Mesh(new THREE.BoxGeometry(0.28, ph, 0.36), jambMat);
+  postR.position.set(pw / 2 - 0.14, ph / 2, 0);
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(pw + 0.2, 0.35, 0.40), jambMat);
+  lintel.position.set(0, ph + 0.17, 0);
+  const roll = new THREE.Mesh(new THREE.BoxGeometry(pw - 0.4, ph * 0.32, 0.14), curtainMat);
+  roll.position.set(0, ph * 0.84, 0);
+  const threshold = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.05, 1.4), rampMat);
+  threshold.position.set(0, 0.025, 0);
+
+  const sign = makeLabelMesh("🚪 " + lblTxt, badgeBg, "#ffffff", Math.min(pw * 0.75, 3.6), 1.05, false);
+  sign.position.set(0, ph + 0.95, 0);
+
+  portal.add(postL, postR, lintel, roll, threshold, sign);
+
+  if (p.pared === 'S') {
+    portal.position.set(p.pos + pw / 2, 0, 0);
+  } else if (p.pared === 'N') {
+    portal.position.set(p.pos + pw / 2, 0, -data.ancho);
+  } else if (p.pared === 'E') {
+    portal.rotation.y = Math.PI / 2;
+    portal.position.set(data.largo, 0, -(p.pos + pw / 2));
+  } else if (p.pared === 'O') {
+    portal.rotation.y = Math.PI / 2;
+    portal.position.set(0, 0, -(p.pos + pw / 2));
+  }
+  scene.add(portal);
+});
+
+// 5. PILARES Y OFICINAS CON RÓTULO 3D
+const pilMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 });
+data.pilares.forEach(p => {
+  if (p[0] <= data.largo && p[1] <= data.ancho) {
+    const m = data.forma_pilar === 'Circular'
+      ? new THREE.Mesh(new THREE.CylinderGeometry(data.pilar_largo / 2, data.pilar_largo / 2, data.alto, 16), pilMat)
+      : new THREE.Mesh(new THREE.BoxGeometry(data.pilar_largo, data.alto, data.pilar_ancho), pilMat);
+    m.position.set(p[0], data.alto / 2, -p[1]);
+    scene.add(m);
+  }
+});
+
+const offMat = new THREE.MeshStandardMaterial({ color: 0x64748b, transparent: true, opacity: 0.85, roughness: 0.25, metalness: 0.3 });
+data.oficinas.forEach(o => {
+  const h = o.h || 3.5;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, h, o.d), offMat);
+  m.position.set(o.x + o.w / 2, h / 2, -(o.y + o.d / 2));
+  scene.add(m);
+  const lblOff = makeLabelMesh("🏢 OFICINA", "#1e293b", "#f8fafc", Math.min(o.w * 0.8, 5.5), Math.min(o.d * 0.55, 1.7), true);
+  lblOff.position.set(o.x + o.w / 2, h + 0.04, -(o.y + o.d / 2));
+  scene.add(lblOff);
+});
+
+// 6. ESTRUCTURA DE RACKS (POSTES + VIGAS REUTILIZADAS DE ALTA VELOCIDAD)
+const postMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.6, roughness: 0.4 });
+const postBlockMat = new THREE.MeshStandardMaterial({ color: 0x64748b, transparent: true, opacity: 0.4 });
+const beamMat = new THREE.MeshStandardMaterial({ color: 0xe67e22, metalness: 0.4, roughness: 0.4 });
+const lm = data.l_modulo, pd = data.pp_d, hr = Math.max(data.niveles * data.alt_nivel_viga, data.alt_nivel_viga);
+const postGeo = new THREE.BoxGeometry(0.08, hr, 0.08);
+const beamGeoH = new THREE.BoxGeometry(lm - 0.16, data.viga_h, 0.05);
+const beamGeoV = new THREE.BoxGeometry(0.05, data.viga_h, lm - 0.16);
+
+data.racks.forEach(r => {
+  const rx = r.x, ry = r.y, isV = data.is_vertical;
+  const pMatUse = r.bloqueado ? postBlockMat : postMat;
+  const bMatUse = r.bloqueado ? postBlockMat : beamMat;
+  const pts = isV
+    ? [[ry, rx], [ry + pd - 0.08, rx], [ry, rx + lm - 0.08], [ry + pd - 0.08, rx + lm - 0.08]]
+    : [[rx, ry], [rx + lm - 0.08, ry], [rx, ry + pd - 0.08], [rx + lm - 0.08, ry + pd - 0.08]];
+  pts.forEach(pt => {
+    const p = new THREE.Mesh(postGeo, pMatUse);
+    p.position.set(pt[0] + 0.04, hr / 2, -(pt[1] + 0.04));
+    scene.add(p);
+  });
+  for (let n = 1; n <= data.niveles; n++) {
+    const zv = n * data.alt_nivel_viga - data.viga_h;
+    if (!isV) {
+      const b1 = new THREE.Mesh(beamGeoH, bMatUse); b1.position.set(rx + lm / 2, zv, -(ry + 0.025)); scene.add(b1);
+      const b2 = new THREE.Mesh(beamGeoH, bMatUse); b2.position.set(rx + lm / 2, zv, -(ry + pd - 0.025)); scene.add(b2);
+    } else {
+      const b1 = new THREE.Mesh(beamGeoV, bMatUse); b1.position.set(ry + 0.025, zv, -(rx + lm / 2)); scene.add(b1);
+      const b2 = new THREE.Mesh(beamGeoV, bMatUse); b2.position.set(ry + pd - 0.025, zv, -(rx + lm / 2)); scene.add(b2);
+    }
+  }
+});
+
+// 7. PALLETS Y CARGA ZONIFICADA (CAJAS Y CILINDROS/TAMBORES)
+const colABC = { 'A': 0xef4444, 'B': 0xf59e0b, 'C': 0x3b82f6 };
+const colXYZ = { 'AX': 0x900C3F, 'AY': 0xC70039, 'AZ': 0xFF5733, 'BX': 0xE67E22, 'BY': 0xF39C12, 'BZ': 0xF1C40F, 'CX': 0x2E86C1, 'CY': 0x3498DB, 'CZ': 0x85C1E9 };
+const interactivos = [];
+const matCache = {};
+function getMat(c, op) {
+  const k = c + '_' + op;
+  if (!matCache[k]) matCache[k] = new THREE.MeshStandardMaterial({ color: c, roughness: 0.45, transparent: op < 1, opacity: op });
+  return matCache[k];
+}
+
+const isV = data.is_vertical;
+const pW = isV ? pd - 0.1 : data.ap_w;
+const pD = isV ? data.ap_w : pd - 0.1;
+const palGeo = new THREE.BoxGeometry(pW, 0.12, pD);
+
+data.slots.forEach(s => {
+  let c = modoVista === '9 Zonas (ABC-XYZ)' ? (colXYZ[s.abc_xyz] || 0x3b82f6) : (colABC[s.abc] || 0x3b82f6);
+  if (s.es_mixto) c = 0x8b5cf6;
+  let op = 1.0;
+  if (data.hay_filtro && !s.destacado) { op = 0.12; c = 0x94a3b8; }
+  else if (data.hay_filtro && s.destacado) { c = 0x22c55e; }
+
+  const px = isV ? s.y + 0.05 : s.x;
+  const py = isV ? s.x + 0.05 : s.y + 0.05;
+  const pb = new THREE.Mesh(palGeo, getMat(0xb88252, op));
+  pb.position.set(px + pW / 2, s.z + 0.06, -(py + pD / 2));
+  scene.add(pb);
+
+  const h = Math.max(0.25, s.alt_p - 0.12);
+  const cm = s.es_cilindro
+    ? new THREE.Mesh(new THREE.CylinderGeometry(Math.min(pW, pD) / 2.2, Math.min(pW, pD) / 2.2, h, 14), getMat(c, op))
+    : new THREE.Mesh(new THREE.BoxGeometry(pW - 0.05, h, pD - 0.05), getMat(c, op));
+  cm.position.set(px + pW / 2, s.z + 0.12 + h / 2, -(py + pD / 2));
+  cm.userData = s;
+  interactivos.push(cm);
+  scene.add(cm);
+});
+
+const rc = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+cont.addEventListener('mousemove', e => {
+  const rect = cont.getBoundingClientRect();
+  mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  rc.setFromCamera(mouse, camera);
+  const hits = rc.intersectObjects(interactivos);
+  if (hits.length > 0) {
+    const d = hits[0].object.userData;
+    const zLbl = modoVista === '9 Zonas (ABC-XYZ)' ? d.abc_xyz : d.abc;
+    const mixTag = d.es_mixto ? "<br><span style='color:#c084fc;font-weight:bold;'>🟣 PALLET MIXTO</span>" : "";
+    tt.style.display = 'block';
+    tt.style.left = (e.clientX - rect.left + 14) + 'px';
+    tt.style.top = (e.clientY - rect.top + 14) + 'px';
+    tt.innerHTML = `<b style="color:#38bdf8;">📍 ${d.id}</b>${mixTag}<br>📦 <b>SKU:</b> ${d.sku}<br>🎨 <b>Zona:</b> ${zLbl} | <b>Nivel:</b> ${d.nivel}<br>📏 <b>Alto Real:</b> ${d.alt_p.toFixed(2)} m`;
+  } else {
+    tt.style.display = 'none';
+  }
+});
+
+function anim() {
+  requestAnimationFrame(anim);
+  controls.update();
+  renderer.render(scene, camera);
+}
+anim();
+</script>
+</body>
+</html>""".replace("__DATOS__", json.dumps(datos_bodega)).replace("__MODO__", st.session_state.modo_vista_color)
+            components.html(html_3d, height=815)
 
 # ============================================================
 # 5. MÓDULO: CUBICADOR INTELIGENTE DE TRANSPORTE (TMS EXACTO)
@@ -2111,6 +2417,8 @@ def mostrar_analytics():
 
     metrics_excel = [calcular_metricas_dinamicas(row, MAPA, "EXCEL") for _, row in df_res.iterrows()]
     metrics_opt = [calcular_metricas_dinamicas(row, MAPA, "OPTIMO") for _, row in df_res.iterrows()]
+    metrics_activas = metrics_excel if modo_an == "EXCEL" else metrics_opt
+    tot_pal_activo = sum(m['Pallets'] for m in metrics_activas)
     df_res['Pallets_Req_Excel'] = [m['Pallets'] for m in metrics_excel]
     df_res['Pallets_Req_Optimo'] = [m['Pallets'] for m in metrics_opt]
     df_res['Pallets_Completos_Opt'] = [m['Pallets_Completos'] for m in metrics_opt]
@@ -2139,7 +2447,7 @@ def mostrar_analytics():
     efi_vol_prom = float(df_res['Efi_Vol_Opt'].dropna().mean()) if not df_res['Efi_Vol_Opt'].dropna().empty else 0.0
     tot_saldos_pal = int(df_res['Pallets_Saldo_Opt'].sum())
     pct_saldos = (tot_saldos_pal / tot_pal_op * 100) if tot_pal_op > 0 else 0.0
-    num_alertas = sum(1 for m in metrics_excel if any(k in m["Estado"] for k in ("EXCEL", "PELIGRO", "REVISAR")))
+    num_alertas = sum(1 for m in metrics_activas if any(k in m["Estado"] for k in ("PELIGRO", "SOBREPESO", "REVISAR")))
     sobrepeso_cnt = sum(1 for m in metrics_excel if "PELIGRO" in m["Estado"] or "SOBREPESO" in m["Estado"])
 
     # Layout 3D metrics
@@ -2184,7 +2492,7 @@ def mostrar_analytics():
     tms_peso_prom = float(np.mean([c['pct_peso'] for c in cams_tms])) if cams_tms else 0.0
     tms_vol_prom = float(np.mean([c['pct_vol'] for c in cams_tms])) if cams_tms else 0.0
     tms_remontados = sum(1 for c in cams_tms for it in c['items'] if it.get('nivel_estiba') == 2)
-    tms_cog_ok = sum(1 for c in cams_tms if "Balanceado" in c.get('estado_cog', ''))
+    tms_cog_ok = sum(1 for c in cams_tms if ("Norma" in c.get('estado_cog', '') or "Balanceado" in c.get('estado_cog', '')))
     pct_cog_ok = (tms_cog_ok / tms_equipos * 100) if tms_equipos > 0 else 0.0
 
     # Balance Neto Transaccional
@@ -2257,19 +2565,24 @@ def mostrar_analytics():
         g_e1, g_e2 = st.columns(2)
         with g_e1:
             st.markdown("##### 📊 Puente de Stock: Inventario Base + Inbound − Outbound → Despacho TMS")
+            bods_act = set(st.session_state.get("bodegas_sel", []))
+            tms_pal_filtrado = sum(
+                1 for c in cams_tms for it in c["items"]
+                if not bods_act or it.get("bodega") in bods_act or it.get("bodega") in ("Manual", "Simulador", "Outbound")
+            )
             fig_wf = go.Figure(go.Waterfall(
                 name="Flujo Pallets", orientation="v",
-                measure=["absolute", "relative", "relative", "total", "relative"],
-                x=["Stock Base Óptimo", "Recepciones Inbound (+)", "Picking Outbound (-)", "Stock Proyectado CD", "Cargado en Flota TMS"],
-                y=[tot_pal_op, inb_pallets, -out_pallets, 0, -tms_pallets],
-                text=[f"{tot_pal_op:,}", f"+{inb_pallets:,}", f"-{out_pallets:,}", f"{tot_pal_op + balance_neto_pal:,}", f"{tms_pallets:,} en ruta"],
+                measure=["absolute", "relative", "relative", "total", "absolute"],
+                x=[f"Stock Base ({modo_an})", "Recepciones Inbound (+)", "Picking Outbound (-)", "Stock Disponible CD", "Estibado en Flota TMS"],
+                y=[tot_pal_activo, inb_pallets, -out_pallets, 0, tms_pal_filtrado],
+                text=[f"{tot_pal_activo:,}", f"+{inb_pallets:,}", f"-{out_pallets:,}", f"{tot_pal_activo + balance_neto_pal:,}", f"{tms_pal_filtrado:,} en ruta"],
                 textposition="outside",
-                connector={"line": {"color": "#64748b"}},
+                connector={"line": {"color": "rgba(100,116,139,0.35)", "dash": "dot"}},
                 increasing={"marker": {"color": "#10b981"}},
                 decreasing={"marker": {"color": "#ef4444"}},
                 totals={"marker": {"color": "#2563eb"}}
             ))
-            fig_wf.update_layout(height=370, margin=dict(l=20, r=20, t=30, b=20))
+            fig_wf.update_layout(height=370, yaxis=dict(range=[0, max(tot_pal_activo + inb_pallets, tms_pal_filtrado, 10) * 1.18]), margin=dict(l=20, r=20, t=35, b=20))
             st.plotly_chart(fig_wf, use_container_width=True)
 
         with g_e2:
@@ -2433,7 +2746,7 @@ st.sidebar.caption(
     f"🚛 Flota TMS: **{len(st.session_state.res_transporte['camiones']) if st.session_state.res_transporte and st.session_state.res_transporte.get('camiones') else 0} unid.**"
 )
 st.sidebar.markdown("---")
-st.sidebar.caption("WMS & TMS Analytics Hub v10.5 • Exact Engineering Suite")
+st.sidebar.caption("WMS & TMS Analytics Hub v10.8 • HD Digital Twin Suite")
 
 if st.session_state.menu_seleccion == "🏠 Portada Principal": mostrar_portada()
 elif st.session_state.menu_seleccion == "📦 Cubicadora WMS": mostrar_cubicadora()
